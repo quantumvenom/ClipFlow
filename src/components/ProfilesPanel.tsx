@@ -47,24 +47,24 @@ function ProfileCard({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition",
+        "flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 transition",
         active
-          ? "border-lime-300/50 bg-lime-400/10"
-          : "border-white/8 bg-black/25 hover:border-white/20",
+          ? "border-edge-strong bg-active"
+          : "border-edge bg-inset hover:border-edge-strong",
       )}
     >
       <div className="min-w-0">
         <div className="flex items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-slate-100">
+          <span className="truncate text-[13px] font-medium text-ink">
             {profile.name}
           </span>
           {active && (
-            <span className="rounded border border-lime-300/50 bg-lime-400/15 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.14em] text-lime-200">
+            <span className="rounded border border-edge-strong bg-active px-1.5 py-0.5 font-mono text-[9px] tracking-[0.14em] text-healthy">
               ACTIVE
             </span>
           )}
         </div>
-        <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+        <div className="mt-0.5 truncate font-mono text-[10px] text-secondary">
           {profile.bufferSeconds >= 60
             ? `${profile.bufferSeconds / 60}m`
             : `${profile.bufferSeconds}s`}{" "}
@@ -75,14 +75,14 @@ function ProfileCard({
       <div className="flex shrink-0 gap-1.5">
         <button
           onClick={onApply}
-          className="rounded-md border border-lime-300/40 bg-lime-400/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-lime-100 transition hover:bg-lime-400/20"
+          className="rounded-md border border-edge-strong bg-active px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-healthy transition hover:bg-hover"
         >
           {active ? "RE-APPLY" : "APPLY"}
         </button>
         <button
           onClick={onEdit}
           title="Edit profile"
-          className="rounded-md border border-white/10 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-white/30 hover:text-slate-100"
+          className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] text-ink transition hover:border-edge-strong hover:text-ink"
         >
           EDIT
         </button>
@@ -90,7 +90,7 @@ function ProfileCard({
           onClick={onDelete}
           disabled={!canDelete}
           title="Delete profile"
-          className="rounded-md border border-rose-500/30 px-2 py-1 font-mono text-[10px] text-rose-300/90 transition hover:border-rose-400/60 hover:bg-rose-500/10 disabled:opacity-30"
+          className="rounded-md border border-edge-strong px-2 py-1 font-mono text-[10px] text-danger transition hover:border-edge-strong hover:bg-hover disabled:opacity-30"
         >
           ✕
         </button>
@@ -129,27 +129,27 @@ function ProfileEditor({
   };
 
   const selectCls =
-    "rounded-md border border-white/10 bg-black/50 px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-lime-300/50";
+    "rounded-md border border-edge bg-inset px-2 py-1 font-mono text-[11px] text-ink outline-none focus:border-edge-strong";
 
   return (
-    <div className="mt-2 rounded-xl border border-lime-300/25 bg-lime-400/5 p-3">
+    <div className="mt-2 rounded-md border border-edge-strong bg-active p-3">
       <div className="flex items-center gap-2">
         <input
           name="profile-name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Profile name"
-          className="flex-1 rounded-md border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[12px] text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-lime-300/50"
+          className="flex-1 rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none transition placeholder:text-secondary focus:border-edge-strong"
         />
         {profile.id && (
-          <span className="shrink-0 font-mono text-[9px] tracking-[0.12em] text-slate-600">
+          <span className="shrink-0 font-mono text-[9px] tracking-[0.12em] text-secondary">
             {profile.id}
           </span>
         )}
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-slate-500">
+        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-secondary">
           BUFFER
           <select
             name="profile-buffer"
@@ -158,13 +158,13 @@ function ProfileEditor({
             className={selectCls}
           >
             {[15, 30, 60, 120, 300].map((s) => (
-              <option key={s} value={s} className="bg-[#0a0d1a]">
+              <option key={s} value={s} className="bg-inset">
                 {s >= 60 ? `${s / 60}m` : `${s}s`}
               </option>
             ))}
           </select>
         </label>
-        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-slate-500">
+        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-secondary">
           FPS
           <select
             name="profile-fps"
@@ -173,13 +173,13 @@ function ProfileEditor({
             className={selectCls}
           >
             {[30, 60, 120, 144].map((f) => (
-              <option key={f} value={f} className="bg-[#0a0d1a]">
+              <option key={f} value={f} className="bg-inset">
                 {f}
               </option>
             ))}
           </select>
         </label>
-        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-slate-500">
+        <label className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-secondary">
           CODEC
           <select
             name="profile-codec"
@@ -187,11 +187,11 @@ function ProfileEditor({
             onChange={(e) => setCodec(e.target.value as "h264" | "hevc")}
             className={selectCls}
           >
-            <option value="h264" className="bg-[#0a0d1a]">H.264</option>
-            <option value="hevc" className="bg-[#0a0d1a]">HEVC</option>
+            <option value="h264" className="bg-inset">H.264</option>
+            <option value="hevc" className="bg-inset">HEVC</option>
           </select>
         </label>
-        <label className="flex items-center gap-2 font-mono text-[10px] tracking-[0.12em] text-slate-500">
+        <label className="flex items-center gap-2 font-mono text-[10px] tracking-[0.12em] text-secondary">
           <span className="w-14">{(bitrateKbps / 1000).toFixed(0)} Mb/s</span>
           <input
             type="range"
@@ -208,14 +208,14 @@ function ProfileEditor({
       <div className="mt-3 flex justify-end gap-2">
         <button
           onClick={onCancel}
-          className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-white/30 hover:text-slate-100"
+          className="rounded-md border border-edge px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink"
         >
           CANCEL
         </button>
         <button
           onClick={save}
           disabled={!name.trim()}
-          className="rounded-lg border border-lime-300/50 bg-lime-400/15 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-lime-100 transition hover:bg-lime-400/25 disabled:opacity-40"
+          className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-healthy transition hover:bg-hover disabled:opacity-40"
         >
           SAVE PROFILE
         </button>
@@ -258,9 +258,9 @@ function MapRow({
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}
         placeholder="game.exe"
-        className="w-28 rounded-md border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none transition placeholder:text-slate-600 focus:border-lime-300/50"
+        className="w-28 rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none transition placeholder:text-secondary focus:border-edge-strong"
       />
-      <span className="text-slate-600">→</span>
+      <span className="text-secondary">→</span>
       <select
         name="map-profile"
         value={entry.profileId}
@@ -268,10 +268,10 @@ function MapRow({
           const exe = draft.trim().toLowerCase();
           onChange(index, { profileId: e.target.value, ...(exe ? { exeName: exe } : {}) });
         }}
-        className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-lime-300/50"
+        className="min-w-0 flex-1 rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-edge-strong"
       >
         {profiles.map((p) => (
-          <option key={p.id} value={p.id} className="bg-[#0a0d1a]">
+          <option key={p.id} value={p.id} className="bg-inset">
             {p.name}
           </option>
         ))}
@@ -279,7 +279,7 @@ function MapRow({
       <button
         onClick={() => onRemove(index)}
         title="Remove mapping"
-        className="rounded-md border border-rose-500/30 px-2 py-1.5 font-mono text-[11px] text-rose-300/90 transition hover:border-rose-400/60 hover:bg-rose-500/10"
+        className="rounded-md border border-edge-strong px-2 py-1.5 font-mono text-[11px] text-danger transition hover:border-edge-strong hover:bg-hover"
       >
         ✕
       </button>
@@ -313,13 +313,13 @@ export default function ProfilesPanel({
   };
 
   return (
-    <section className="panel rounded-2xl p-4">
-      <h3 className="font-mono text-[11px] tracking-[0.24em] text-lime-300">
+    <section className="panel rounded-md p-4">
+      <h3 className="font-mono text-[11px] tracking-[0.24em] text-healthy">
         CAPTURE PROFILES
       </h3>
-      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+      <p className="mt-1 text-[11px] leading-relaxed text-secondary">
         Like Spotify playlists: make a few generic profiles and map the games
-        that matter to them — everything else uses <span className="text-slate-300">Default</span>.
+        that matter to them — everything else uses <span className="text-ink">Default</span>.
         Applying a profile changes the buffer live; fps, bitrate and codec apply
         on the next engine start.
       </p>
@@ -339,13 +339,13 @@ export default function ProfilesPanel({
         hint={foreground ? `${foreground.title}` : "Desktop or unknown window — Default applies."}
       >
         <div className="flex items-center gap-1.5">
-          <span className="rounded-md border border-cyan-300/30 bg-cyan-400/10 px-2.5 py-1.5 font-mono text-[11px] tracking-[0.1em] text-cyan-100">
+          <span className="rounded-md border border-edge-strong bg-active px-2.5 py-1.5 font-mono text-[11px] tracking-[0.1em] text-ink">
             {foreground ? foreground.exe : "—"}
           </span>
           <button
             onClick={onRefreshForeground}
             title="Re-check the focused window now"
-            className="rounded-md border border-white/10 px-2 py-1.5 font-mono text-[10px] tracking-[0.12em] text-slate-300 transition hover:border-white/30 hover:text-slate-100"
+            className="rounded-md border border-edge px-2 py-1.5 font-mono text-[10px] tracking-[0.12em] text-ink transition hover:border-edge-strong hover:text-ink"
           >
             REFRESH
           </button>
@@ -388,17 +388,17 @@ export default function ProfilesPanel({
             codec: "h264",
           })
         }
-        className="mt-2 w-full rounded-lg border border-lime-300/40 bg-lime-400/10 px-3 py-2 font-mono text-[11px] tracking-[0.16em] text-lime-100 transition hover:bg-lime-400/20"
+        className="mt-2 w-full rounded-md border border-edge-strong bg-active px-3 py-2 font-mono text-[11px] tracking-[0.16em] text-healthy transition hover:bg-hover"
       >
         + NEW PROFILE
       </button>
 
-      <div className="mt-4 border-t border-white/5 pt-3">
-        <div className="font-mono text-[10px] tracking-[0.2em] text-slate-500">
+      <div className="mt-4 border-t border-edge pt-3">
+        <div className="font-mono text-[10px] tracking-[0.2em] text-secondary">
           GAME MAPPINGS
         </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-          Map a foreground executable (e.g. <span className="font-mono text-slate-400">cs2.exe</span>) to
+        <p className="mt-1 text-[11px] leading-relaxed text-secondary">
+          Map a foreground executable (e.g. <span className="font-mono text-secondary">cs2.exe</span>) to
           a profile. The exe name is shown by the Detected row above — type it
           as-is, lowercase.
         </p>
@@ -415,7 +415,7 @@ export default function ProfilesPanel({
           ))}
           <button
             onClick={addMapRow}
-            className="w-full rounded-lg border border-white/10 px-3 py-2 font-mono text-[11px] tracking-[0.16em] text-slate-300 transition hover:border-lime-300/40 hover:text-lime-200"
+            className="w-full rounded-md border border-edge px-3 py-2 font-mono text-[11px] tracking-[0.16em] text-ink transition hover:border-edge-strong hover:text-healthy"
           >
             + ADD MAPPING
           </button>

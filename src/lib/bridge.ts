@@ -492,6 +492,7 @@ export const clipflow = {
     if (isTauri()) return invoke<AppSettings>("update_settings", { patch });
     browserSettings = { ...browserSettings, ...patch };
     if (patch.bufferSeconds) simEngine.setBufferSeconds(patch.bufferSeconds);
+    simEngine.captureSystemAudio = browserSettings.captureSystemAudio;
     return browserSettings;
   },
 

@@ -1,3 +1,4 @@
+import { Glossary } from "./ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { assetUrl, clipflow } from "../lib/bridge";
 import type { ClipMetadata } from "../lib/types";
@@ -265,18 +266,18 @@ export default function ClipTrimmerModal({
     // reachable on short windows — App locks the gallery scroll while open.
     <div className="fixed inset-0 z-50 overflow-y-auto p-4">
       <div
-        className="animate-fade fixed inset-0 bg-[#04050c]/85 backdrop-blur-md"
+        className="animate-fade fixed inset-0 bg-ink/45"
         onClick={onClose}
       />
 
       <div className="relative flex min-h-full items-center justify-center">
-        <div className="animate-pop panel scanlines relative z-10 flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl ring-glow">
+        <div className="animate-pop panel relative z-10 flex w-full max-w-4xl flex-col rounded-md">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/5 px-5 py-3">
+        <div className="flex items-center justify-between border-b border-edge px-5 py-3">
           <div className="flex items-center gap-3">
-            <span className="h-2.5 w-2.5 rounded-full bg-fuchsia-400 shadow-[0_0_14px_#ff4fd8]" />
+            <span className="h-2.5 w-2.5 rounded-full bg-active" />
             <div>
-              <div className="font-mono text-[11px] font-semibold tracking-[0.24em] text-fuchsia-200">
+              <div className="font-mono text-[11px] font-semibold tracking-[0.24em] text-ink">
                 QUICK TRIM
               </div>
               {renaming ? (
@@ -295,7 +296,7 @@ export default function ClipTrimmerModal({
                     }
                   }}
                   onBlur={commitRename}
-                  className="mt-0.5 w-full max-w-[42ch] rounded border border-cyan-300/50 bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-cyan-100 outline-none"
+                  className="mt-0.5 w-full max-w-[42ch] rounded border border-edge-strong bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink outline-none"
                   spellCheck={false}
                 />
               ) : (
@@ -305,10 +306,10 @@ export default function ClipTrimmerModal({
                     setRenaming(true);
                   }}
                   title="Rename clip"
-                  className="group mt-0.5 max-w-[46ch] truncate font-mono text-[11px] text-slate-500 transition hover:text-cyan-200"
+                  className="group mt-0.5 max-w-[46ch] truncate font-mono text-[11px] text-secondary transition hover:text-ink"
                 >
                   {clip.file_name}
-                  <span className="ml-2 text-[9px] tracking-[0.14em] text-slate-700 transition group-hover:text-cyan-300">
+                  <span className="ml-2 text-[9px] tracking-[0.14em] text-secondary transition group-hover:text-ink">
                     RENAME ↵
                   </span>
                 </button>
@@ -317,7 +318,7 @@ export default function ClipTrimmerModal({
           </div>
           <div className="flex items-center gap-3">
             {typeof flushMs === "number" && (
-              <span className="rounded-full border border-lime-400/30 bg-lime-400/10 px-2.5 py-1 font-mono text-[10px] tracking-[0.14em] text-lime-200">
+              <span className="rounded-full border border-edge-strong bg-active px-2.5 py-1 font-mono text-[10px] tracking-[0.14em] text-healthy">
                 FLUSHED IN {flushMs.toFixed(1)} MS
               </span>
             )}
@@ -327,15 +328,15 @@ export default function ClipTrimmerModal({
               className={cn(
                 "no-drag grid h-7 w-7 place-items-center rounded-md border text-[13px] transition",
                 clip.favorite
-                  ? "border-amber-300/60 bg-amber-400/15 text-amber-200"
-                  : "border-white/10 text-slate-400 hover:border-amber-300/50 hover:text-amber-200",
+                  ? "border-edge-strong bg-active text-warning"
+                  : "border-edge text-secondary hover:border-edge-strong hover:text-warning",
               )}
             >
               {clip.favorite ? "★" : "☆"}
             </button>
             <button
               onClick={onClose}
-              className="no-drag grid h-7 w-7 place-items-center rounded-md border border-white/10 text-slate-400 transition hover:border-rose-400/40 hover:text-rose-300"
+              className="no-drag grid h-7 w-7 place-items-center rounded-md border border-edge text-secondary transition hover:border-edge-strong hover:text-danger"
               aria-label="Close trimmer"
             >
               ✕
@@ -344,18 +345,18 @@ export default function ClipTrimmerModal({
         </div>
 
         {/* Tags editor */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/5 bg-black/20 px-4 py-2.5">
-          <span className="font-mono text-[9px] tracking-[0.18em] text-slate-600">TAGS</span>
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-edge bg-inset px-4 py-2.5">
+          <span className="font-mono text-[9px] tracking-[0.18em] text-secondary">TAGS</span>
           {clip.tags.map((t) => (
             <span
               key={t}
-              className="group flex items-center gap-1 rounded-full border border-fuchsia-300/30 bg-fuchsia-500/10 px-2.5 py-0.5 font-mono text-[10px] text-fuchsia-100"
+              className="group flex items-center gap-1 rounded-full border border-edge-strong bg-active px-2.5 py-0.5 font-mono text-[10px] text-ink"
             >
               #{t}
               <button
                 onClick={() => void onUpdateTags(clip.tags.filter((x) => x !== t))}
                 title={`Remove tag ${t}`}
-                className="text-fuchsia-300/50 transition hover:text-rose-300"
+                className="text-ink transition hover:text-danger"
               >
                 ✕
               </button>
@@ -377,12 +378,12 @@ export default function ClipTrimmerModal({
             }}
             placeholder="+ add tag…"
             spellCheck={false}
-            className="w-28 rounded-full border border-white/10 bg-black/40 px-2.5 py-0.5 font-mono text-[10px] text-slate-200 outline-none transition placeholder:text-slate-600 focus:border-fuchsia-300/50"
+            className="w-28 rounded-full border border-edge bg-inset px-2.5 py-0.5 font-mono text-[10px] text-ink outline-none transition placeholder:text-secondary focus:border-edge-strong"
           />
         </div>
 
         {/* Player */}
-        <div className="relative aspect-video w-full bg-black">
+        <div className="relative aspect-video w-full bg-inset">
           {hasVideo ? (
             <video
               ref={videoRef}
@@ -400,18 +401,18 @@ export default function ClipTrimmerModal({
           ) : (
             <div className="grid h-full w-full place-items-center text-center">
               <div>
-                <div className="font-mono text-sm text-slate-400">NO PREVIEW STREAM</div>
-                <div className="mt-1 font-mono text-[11px] text-slate-600">{clip.path}</div>
+                <div className="font-mono text-sm text-secondary">NO PREVIEW STREAM</div>
+                <div className="mt-1 font-mono text-[11px] text-secondary">{clip.path}</div>
               </div>
             </div>
           )}
 
           {/* Overlay HUD */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between p-3 font-mono text-[10px] tracking-[0.14em] text-slate-300">
-            <span className="rounded bg-black/55 px-2 py-1">
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between p-3 font-mono text-[10px] tracking-[0.14em] text-ink">
+            <span className="rounded bg-inset px-2 py-1">
               {clip.width}×{clip.height} · {clip.fps} FPS · {clip.has_audio ? "AAC 48 kHz" : "NO AUDIO"}
             </span>
-            <span className="rounded bg-black/55 px-2 py-1">{formatBytes(clip.size_bytes)}</span>
+            <span className="rounded bg-inset px-2 py-1">{formatBytes(clip.size_bytes)}</span>
           </div>
 
           <button
@@ -421,7 +422,7 @@ export default function ClipTrimmerModal({
               playing ? "opacity-0 hover:opacity-100" : "opacity-100",
             )}
           >
-            <span className="grid h-14 w-14 place-items-center rounded-full border border-cyan-300/50 bg-black/55 text-xl text-cyan-200 backdrop-blur">
+            <span className="grid h-14 w-14 place-items-center rounded-full border border-edge-strong bg-inset text-xl text-ink">
               {playing ? "❚❚" : "▶"}
             </span>
           </button>
@@ -429,23 +430,23 @@ export default function ClipTrimmerModal({
 
         {/* Timeline */}
         <div className="space-y-3 px-5 pt-4">
-          <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
+          <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em] text-secondary">
             <span>
-              in <span className="text-cyan-300">{formatTimecode(start)}</span>
+              in <span className="text-ink">{formatTimecode(start)}</span>
             </span>
-            <span className="text-slate-400">
+            <span className="text-secondary">
               selection{" "}
-              <span className="text-lime-300">{formatTimecode(selectionSeconds)}</span> ·{" "}
-              <span className="text-slate-300">~{formatBytes(estimatedBytes)}</span>
+              <span className="text-healthy">{formatTimecode(selectionSeconds)}</span> ·{" "}
+              <span className="text-ink">~{formatBytes(estimatedBytes)}</span>
             </span>
             <span>
-              out <span className="text-fuchsia-300">{formatTimecode(end)}</span>
+              out <span className="text-ink">{formatTimecode(end)}</span>
             </span>
           </div>
 
           <div
             ref={trackRef}
-            className="relative h-16 cursor-pointer select-none rounded-xl border border-white/8 bg-black/45"
+            className="relative h-16 cursor-pointer select-none rounded-md border border-edge bg-inset"
             onPointerDown={(e) => {
               const t = positionFromEvent(e.clientX);
               setDragging("playhead");
@@ -453,14 +454,14 @@ export default function ClipTrimmerModal({
             }}
           >
             {/* Waveform-ish density bars derived deterministically from the id */}
-            <div className="pointer-events-none absolute inset-0 flex items-end gap-[2px] overflow-hidden rounded-xl px-1 pb-1 opacity-45">
+            <div className="pointer-events-none absolute inset-0 flex items-end gap-[2px] overflow-hidden rounded-md px-1 pb-1 opacity-45">
               {Array.from({ length: 120 }).map((_, i) => {
                 const seed = (i * 9301 + clip.id.length * 49297) % 233280;
                 const h = 12 + ((seed / 233280) * 78);
                 return (
                   <span
                     key={i}
-                    className="flex-1 rounded-sm bg-gradient-to-t from-cyan-500/40 to-fuchsia-400/40"
+                    className="flex-1 rounded-sm bg-secondary"
                     style={{ height: `${h}%` }}
                   />
                 );
@@ -469,22 +470,22 @@ export default function ClipTrimmerModal({
 
             {/* Dimmed outside-selection regions */}
             <div
-              className="pointer-events-none absolute inset-y-0 left-0 rounded-l-xl bg-[#05060d]/78"
+              className="pointer-events-none absolute inset-y-0 left-0 rounded-l-xl bg-base/65"
               style={{ width: pct(start) }}
             />
             <div
-              className="pointer-events-none absolute inset-y-0 right-0 rounded-r-xl bg-[#05060d]/78"
+              className="pointer-events-none absolute inset-y-0 right-0 rounded-r-xl bg-base/65"
               style={{ width: `${clamp(((duration - end) / duration) * 100, 0, 100)}%` }}
             />
 
             {/* Selection band */}
             <div
-              className="pointer-events-none absolute inset-y-0 border-y-2 border-cyan-300/70 bg-cyan-400/10"
+              className="pointer-events-none absolute inset-y-0 border-y-2 border-secondary bg-active/35"
               style={{ left: pct(start), width: pct(end - start) }}
             />
 
             {/* Ticks */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-between px-1 font-mono text-[8px] text-slate-600">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-between px-1 font-mono text-[8px] text-secondary">
               {ticks.map((t, i) => (
                 <span key={i}>{t.toFixed(0)}s</span>
               ))}
@@ -492,7 +493,7 @@ export default function ClipTrimmerModal({
 
             {/* Playhead */}
             <div
-              className="pointer-events-none absolute inset-y-0 w-px bg-white shadow-[0_0_10px_#fff]"
+              className="pointer-events-none absolute inset-y-0 w-px bg-primary"
               style={{ left: pct(playhead) }}
             />
 
@@ -502,37 +503,37 @@ export default function ClipTrimmerModal({
                 e.stopPropagation();
                 setDragging("start");
               }}
-              className="absolute top-0 h-full cursor-ew-resize rounded-l-md border border-cyan-300/80 bg-cyan-400/25 backdrop-blur-sm transition hover:bg-cyan-400/45"
+              className="absolute top-0 h-full cursor-ew-resize rounded-l-md border border-edge-strong bg-active transition hover:bg-hover"
               style={{ left: `calc(${pct(start)} - ${HANDLE_W / 2}px)`, width: HANDLE_W }}
               aria-label="Trim start"
             >
-              <span className="mx-auto block h-6 w-px bg-cyan-100" />
+              <span className="mx-auto block h-6 w-px bg-secondary" />
             </button>
             <button
               onPointerDown={(e) => {
                 e.stopPropagation();
                 setDragging("end");
               }}
-              className="absolute top-0 h-full cursor-ew-resize rounded-r-md border border-fuchsia-300/80 bg-fuchsia-400/25 backdrop-blur-sm transition hover:bg-fuchsia-400/45"
+              className="absolute top-0 h-full cursor-ew-resize rounded-r-md border border-edge-strong bg-active transition hover:bg-hover"
               style={{ left: `calc(${pct(end)} - ${HANDLE_W / 2}px)`, width: HANDLE_W }}
               aria-label="Trim end"
             >
-              <span className="mx-auto block h-6 w-px bg-fuchsia-100" />
+              <span className="mx-auto block h-6 w-px bg-secondary" />
             </button>
           </div>
 
           {/* Micro controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-secondary">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 onClick={() => setStart(clamp(playhead, 0, end - 0.2))}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] text-slate-300 transition hover:border-cyan-300/50 hover:text-cyan-200"
+                className="rounded border border-edge px-2 py-1 tracking-[0.12em] text-ink transition hover:border-edge-strong hover:text-ink"
               >
                 SET IN · I
               </button>
               <button
                 onClick={() => setEnd(clamp(playhead, start + 0.2, duration))}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] text-slate-300 transition hover:border-fuchsia-300/50 hover:text-fuchsia-200"
+                className="rounded border border-edge px-2 py-1 tracking-[0.12em] text-ink transition hover:border-edge-strong hover:text-ink"
               >
                 SET OUT · O
               </button>
@@ -545,7 +546,7 @@ export default function ClipTrimmerModal({
                     setEnd(duration);
                     seek(nextStart);
                   }}
-                  className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-lime-300/50 hover:text-lime-200"
+                  className="rounded border border-edge px-2 py-1 tracking-[0.12em] transition hover:border-edge-strong hover:text-healthy"
                 >
                   LAST {s}s
                 </button>
@@ -556,7 +557,7 @@ export default function ClipTrimmerModal({
                   setEnd(duration);
                   seek(0);
                 }}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-white/30 hover:text-slate-200"
+                className="rounded border border-edge px-2 py-1 tracking-[0.12em] transition hover:border-edge-strong hover:text-ink"
               >
                 RESET
               </button>
@@ -564,7 +565,7 @@ export default function ClipTrimmerModal({
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setMuted((m) => !m)}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-white/30 hover:text-slate-200"
+                className="rounded border border-edge px-2 py-1 tracking-[0.12em] transition hover:border-edge-strong hover:text-ink"
               >
                 {muted ? "UNMUTE" : "MUTE"}
               </button>
@@ -574,40 +575,40 @@ export default function ClipTrimmerModal({
         </div>
 
         {/* Actions */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/5 bg-black/25 px-5 py-4">
-          <div className="font-mono text-[10px] tracking-[0.14em] text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-edge bg-inset px-5 py-4">
+          <div className="font-mono text-[10px] tracking-[0.14em] text-secondary">
             {status ? (
-              <span className="text-cyan-300">{status}</span>
+              <span className="text-ink">{status}</span>
             ) : (
-              <>STREAM COPY · NO RE-ENCODE · KEY-FRAME SNAP</>
+              <Glossary term="Stream-Copy Trim" placement="above">Saves the selected footage without re-encoding. The start snaps to a nearby key frame.</Glossary>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => run("Discarding…", onDiscard)}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-rose-400/50 hover:text-rose-200 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-danger disabled:opacity-50"
             >
               DISCARD
             </button>
             <button
               onClick={() => run("Revealing in Explorer…", onReveal)}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-cyan-300/50 hover:text-cyan-200 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink disabled:opacity-50"
             >
               OPEN FOLDER
             </button>
             <button
               onClick={() => run("Opening in player…", onOpenExternal)}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-white/30 hover:text-slate-100 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink disabled:opacity-50"
             >
               ▶ PLAY
             </button>
             <button
               onClick={takeSnapshot}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-amber-300/50 hover:text-amber-200 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-warning disabled:opacity-50"
             >
               ◉ SNAPSHOT PNG
             </button>
@@ -616,21 +617,21 @@ export default function ClipTrimmerModal({
                 onClick={() => setGifOpen((v) => !v)}
                 disabled={busy}
                 className={cn(
-                  "no-drag rounded-lg border px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] transition disabled:opacity-50",
+                  "no-drag rounded-md border px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] transition disabled:opacity-50",
                   gifOpen
-                    ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                    : "border-white/10 text-slate-300 hover:border-lime-300/50 hover:text-lime-200",
+                    ? "border-edge-strong bg-active text-healthy"
+                    : "border-edge text-ink hover:border-edge-strong hover:text-healthy",
                 )}
               >
                 🎞 GIF
               </button>
               {gifOpen && (
-                <div className="animate-pop absolute bottom-full right-0 z-20 mb-2 w-60 rounded-xl border border-white/10 bg-[#0a0d1a] p-3 shadow-2xl">
-                  <div className="font-mono text-[9px] tracking-[0.2em] text-slate-500">
+                <div className="animate-pop absolute bottom-full right-0 z-20 mb-2 w-60 rounded-md border border-edge bg-inset p-3">
+                  <div className="font-mono text-[9px] tracking-[0.2em] text-secondary">
                     EXPORT GIF — SHARE THE HIGHLIGHT
                   </div>
                   <div className="mt-2.5">
-                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-600">
+                    <div className="font-mono text-[9px] tracking-[0.14em] text-secondary">
                       WIDTH
                     </div>
                     <div className="mt-1 flex gap-1">
@@ -641,8 +642,8 @@ export default function ClipTrimmerModal({
                           className={cn(
                             "flex-1 rounded-md border px-1 py-1 font-mono text-[10px] transition",
                             gifWidth === w
-                              ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                              : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                              ? "border-edge-strong bg-active text-healthy"
+                              : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                           )}
                         >
                           {w}
@@ -651,7 +652,7 @@ export default function ClipTrimmerModal({
                     </div>
                   </div>
                   <div className="mt-2">
-                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-600">FPS</div>
+                    <div className="font-mono text-[9px] tracking-[0.14em] text-secondary">FPS</div>
                     <div className="mt-1 flex gap-1">
                       {[10, 15, 20].map((f) => (
                         <button
@@ -660,8 +661,8 @@ export default function ClipTrimmerModal({
                           className={cn(
                             "flex-1 rounded-md border px-1 py-1 font-mono text-[10px] transition",
                             gifFps === f
-                              ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                              : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                              ? "border-edge-strong bg-active text-healthy"
+                              : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                           )}
                         >
                           {f}
@@ -678,7 +679,7 @@ export default function ClipTrimmerModal({
                       );
                     }}
                     disabled={selectionSeconds < 0.2}
-                    className="mt-3 w-full rounded-lg border border-lime-300/50 bg-lime-400/15 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-lime-100 transition hover:bg-lime-400/25 disabled:opacity-40"
+                    className="mt-3 w-full rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-healthy transition hover:bg-hover disabled:opacity-40"
                   >
                     EXPORT {selectionSeconds.toFixed(1)}s → GIF
                   </button>
@@ -688,7 +689,7 @@ export default function ClipTrimmerModal({
             <button
               onClick={() => run("Copying to clipboard…", onCopy)}
               disabled={busy}
-              className="no-drag rounded-lg border border-fuchsia-300/50 bg-fuchsia-500/15 px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-fuchsia-100 transition hover:bg-fuchsia-500/25 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge-strong bg-active px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-ink transition hover:bg-hover disabled:opacity-50"
             >
               COPY VIDEO
             </button>
@@ -696,14 +697,14 @@ export default function ClipTrimmerModal({
               onClick={() => run("Splitting at playhead…", () => onSplit(playhead))}
               disabled={busy || playhead < 0.2 || playhead > duration - 0.2}
               title="Cut the clip in two at the playhead (stream copy, no re-encode)"
-              className="no-drag rounded-lg border border-amber-300/50 bg-amber-400/10 px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-amber-100 transition hover:bg-amber-400/20 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge-strong bg-active px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-warning transition hover:bg-hover disabled:opacity-50"
             >
               ✂ SPLIT AT PLAYHEAD
             </button>
             <button
               onClick={() => run("Trimming (stream copy)…", () => onSaveTrimmed(start, end))}
               disabled={busy || selectionSeconds < 0.2}
-              className="no-drag rounded-lg border border-cyan-300/60 bg-cyan-400/20 px-4 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-cyan-50 transition hover:bg-cyan-400/30 disabled:opacity-50"
+              className="no-drag rounded-md border border-edge-strong bg-active px-4 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-ink transition hover:bg-hover disabled:opacity-50"
             >
               SAVE TRIMMED
             </button>

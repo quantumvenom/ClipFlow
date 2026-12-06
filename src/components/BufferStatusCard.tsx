@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef } from "react";
-import type { EngineStats } from "../lib/types";
-import { VENDOR_ACCENT, VENDOR_LABEL } from "../lib/types";
+import AudioCapture from "./AudioCapture";
+import { Glossary } from "./ui";
+import type { AppSettings, EngineStats } from "../lib/types";
+import { VENDOR_LABEL } from "../lib/types";
 import { formatBytes, formatDuration } from "../lib/format";
 import { cn } from "../utils/cn";
 
 interface Props {
   stats: EngineStats;
-  hotkey: string;
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
   busy?: boolean;
   /** Adaptive capture (ECO) status, when active. */
   eco?: { active: boolean; reason: "battery" | "ram" | "off" } | null;
@@ -18,12 +21,12 @@ const STATE_META: Record<
   EngineStats["state"],
   { label: string; tone: string; dot: string }
 > = {
-  idle: { label: "BUFFER DISARMED", tone: "text-slate-400", dot: "bg-slate-500" },
-  starting: { label: "SPINNING UP", tone: "text-cyan-300", dot: "bg-cyan-400" },
-  buffering: { label: "RECORDING BUFFER", tone: "text-lime-300", dot: "bg-lime-400" },
-  flushing: { label: "FLUSHING TO DISK", tone: "text-amber-300", dot: "bg-amber-400" },
-  recovering: { label: "GPU DEVICE RESET", tone: "text-amber-300", dot: "bg-amber-400" },
-  error: { label: "ENGINE FAULT", tone: "text-rose-300", dot: "bg-rose-500" },
+  idle: { label: "Buffer disarmed", tone: "text-secondary", dot: "bg-edge-strong" },
+  starting: { label: "Starting capture", tone: "text-ink", dot: "bg-active" },
+  buffering: { label: "Recording to buffer", tone: "text-healthy", dot: "bg-healthy" },
+  flushing: { label: "Saving clip", tone: "text-warning", dot: "bg-warning" },
+  recovering: { label: "Recovering capture", tone: "text-warning", dot: "bg-warning" },
+  error: { label: "Capture error", tone: "text-danger", dot: "bg-danger" },
 };
 
 /** Rolling sparkline of per-frame encode cost. */
@@ -59,19 +62,8 @@ function EncodeSparkline({ value, accent }: { value: number; accent: string }) {
     });
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1.5;
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 8;
     ctx.stroke();
 
-    ctx.lineTo(w, h);
-    ctx.lineTo(0, h);
-    ctx.closePath();
-    ctx.shadowBlur = 0;
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, `${accent}44`);
-    grad.addColorStop(1, `${accent}00`);
-    ctx.fillStyle = grad;
-    ctx.fill();
   }, [value, accent]);
 
   return <canvas ref={ref} className="h-10 w-full" />;
@@ -89,24 +81,25 @@ function Metric({
   accent?: string;
 }) {
   return (
-    <div className="rounded-xl border border-white/5 bg-black/25 px-3 py-2.5">
-      <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+    <div className="rounded-md border border-edge bg-inset px-3 py-2.5">
+      <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-secondary">
         {label}
       </div>
       <div
         className="mt-1 font-mono text-lg leading-none font-semibold"
-        style={{ color: accent ?? "#e6ecff" }}
+        style={{ color: accent ?? "var(--color-ink)" }}
       >
         {value}
       </div>
-      {sub && <div className="mt-1 font-mono text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="mt-1 font-mono text-[10px] text-secondary">{sub}</div>}
     </div>
   );
 }
 
-export default function BufferStatusCard({ stats, hotkey, busy, eco, onToggle, onSave }: Props) {
+export default function BufferStatusCard({ stats, settings, onChange, busy, eco, onToggle, onSave }: Props) {
   const meta = STATE_META[stats.state];
-  const accent = VENDOR_ACCENT[stats.encoder.vendor] ?? "#5eeaff";
+  const { hotkeySave, hotkeyToggle, outputDir } = settings;
+  const accent = "#62676d";
   const armed = stats.state === "buffering" || stats.state === "flushing";
 
   const fill = useMemo(
@@ -118,37 +111,30 @@ export default function BufferStatusCard({ stats, hotkey, busy, eco, onToggle, o
   const circumference = 2 * Math.PI * radius;
 
   return (
-    <section className="panel noise relative overflow-hidden rounded-2xl p-5">
-      {armed && (
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-px overflow-hidden">
-          <div className="animate-sweep h-px w-1/3 bg-gradient-to-r from-transparent via-cyan-300 to-transparent" />
-        </div>
-      )}
-
+    <section className="panel relative rounded-md p-5">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-center gap-3">
           <span
             className={cn(
               "h-2.5 w-2.5 rounded-full",
               meta.dot,
-              armed && "animate-rec",
             )}
           />
           <div>
             <div
               className={cn(
-                "font-mono text-sm font-semibold tracking-[0.22em]",
+                "font-serif text-2xl leading-none",
                 meta.tone,
               )}
             >
               {meta.label}
             </div>
             {stats.privacy_active ? (
-              <div className="mt-0.5 font-mono text-[11px] text-amber-300/90">
-                🔒 PRIVACY PAUSED — no game focused · buffer empty
+              <div className="mt-0.5 font-mono text-[11px] text-warning">
+                Privacy paused · Focus a game to resume capture
               </div>
             ) : (
-              <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+              <div className="mt-0.5 font-mono text-[11px] text-secondary">
                 {stats.width || 0}×{stats.height || 0} · {stats.target_fps} fps target ·{" "}
                 {stats.capture_fps.toFixed(0)} fps actual
               </div>
@@ -156,37 +142,35 @@ export default function BufferStatusCard({ stats, hotkey, busy, eco, onToggle, o
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {eco?.active && (
             <span
               title="Adaptive capture: the buffer is shrunk while the machine is under pressure"
-              className="rounded-lg border border-lime-400/40 bg-lime-400/10 px-2.5 py-1.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-lime-200"
+              className="rounded-md border border-edge-strong bg-active px-2.5 py-1.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-warning"
             >
-              🌿 ECO {eco.reason === "battery" ? "BATTERY" : "RAM"}
+              Reduced capture · {eco.reason === "battery" ? "Battery" : "Low memory"}
             </span>
           )}
           <button
             onClick={onToggle}
             disabled={busy}
             className={cn(
-              "no-drag rounded-lg border px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] transition",
-              armed
-                ? "border-rose-400/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20"
-                : "border-lime-400/40 bg-lime-400/10 text-lime-200 hover:bg-lime-400/20",
+              "no-drag rounded-md border px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] transition",
+              "border-edge-strong bg-inset text-ink hover:bg-hover",
               busy && "cursor-wait opacity-60",
             )}
           >
-            {armed ? "DISARM" : "ARM BUFFER"}
+            {armed ? "Disarm buffer" : "Arm buffer"} <kbd className="ml-1">{hotkeyToggle}</kbd>
           </button>
           <button
             onClick={onSave}
-            disabled={!armed || busy}
+            disabled={!armed || busy || stats.privacy_active}
             className={cn(
-              "no-drag rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-400/25",
-              (!armed || busy) && "cursor-not-allowed opacity-40",
+              "no-drag rounded-md border border-primary bg-primary px-3.5 py-2 text-xs font-semibold text-primary-text transition hover:bg-ink",
+              (!armed || busy || stats.privacy_active) && "cursor-not-allowed opacity-40",
             )}
           >
-            SAVE CLIP · {hotkey.toUpperCase()}
+            Save clip <kbd className="ml-1">{hotkeySave}</kbd>
           </button>
         </div>
       </header>
@@ -200,7 +184,7 @@ export default function BufferStatusCard({ stats, hotkey, busy, eco, onToggle, o
               cy="80"
               r={radius}
               fill="none"
-              stroke="#1e2545"
+              stroke="var(--color-edge-strong)"
               strokeWidth="9"
             />
             <circle
@@ -208,127 +192,100 @@ export default function BufferStatusCard({ stats, hotkey, busy, eco, onToggle, o
               cy="80"
               r={radius}
               fill="none"
-              stroke="url(#bufferGrad)"
+              stroke="var(--color-healthy)"
               strokeWidth="9"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={circumference * (1 - fill)}
               style={{ transition: "stroke-dashoffset 220ms linear" }}
             />
-            <defs>
-              <linearGradient id="bufferGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#5eeaff" />
-                <stop offset="60%" stopColor="#76ff9c" />
-                <stop offset="100%" stopColor="#ff4fd8" />
-              </linearGradient>
-            </defs>
           </svg>
           <div className="text-center">
-            <div className="font-mono text-3xl font-bold text-white text-glow-cyan">
+            <div className="font-mono text-3xl font-bold text-ink">
               {formatDuration(stats.buffered_seconds)}
             </div>
-            <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">
-              of {stats.buffer_seconds}s window
+            <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-secondary">
+              of {stats.buffer_seconds}s
             </div>
-            <div className="mt-2 font-mono text-[10px] text-slate-500">
-              {formatBytes(stats.ring_bytes)} in RAM
+            <div className="mt-2 font-mono text-[10px] text-secondary">
+              <Glossary term="Rolling Buffer">Keeps the most recent footage in memory until you save a clip.</Glossary>
+              <div>{formatBytes(stats.ring_bytes)} in RAM</div>
             </div>
           </div>
         </div>
 
         {/* Telemetry */}
         <div className="space-y-3">
-          <div className="rounded-xl border border-white/5 bg-black/25 p-3">
+          <div className="rounded-md border border-edge bg-inset p-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span
                   className="h-2 w-2 rounded-full"
-                  style={{ background: accent, boxShadow: `0 0 12px ${accent}` }}
+                  style={{ background: accent }}
                 />
                 <span
                   className="font-mono text-xs font-semibold tracking-[0.14em]"
                   style={{ color: accent }}
                 >
-                  {VENDOR_LABEL[stats.encoder.vendor]}
+                  {stats.encoder.vendor === "nvenc" || stats.encoder.vendor === "amd-amf" ? (
+                    <Glossary term={VENDOR_LABEL[stats.encoder.vendor]}>Dedicated GPU hardware that compresses the video during capture.</Glossary>
+                  ) : VENDOR_LABEL[stats.encoder.vendor]}
                 </span>
-                <span className="rounded border border-white/10 px-1.5 py-0.5 font-mono text-[9px] tracking-widest text-slate-400">
+                <span className="rounded border border-edge px-1.5 py-0.5 font-mono text-[9px] tracking-widest text-secondary">
                   {stats.encoder.hardware ? "GPU" : "CPU"} · {stats.encoder.codec}
                 </span>
               </div>
-              <span className="font-mono text-[10px] text-slate-500">
+              <span className="font-mono text-[10px] text-secondary">
                 {stats.encoder.adapter_name}
               </span>
             </div>
-            <div className="mt-2 truncate font-mono text-[10px] text-slate-500">
+            <div className="mt-2 truncate font-mono text-[10px] text-secondary">
               {stats.encoder.friendly_name}
             </div>
             <EncodeSparkline value={stats.encode_ms_avg} accent={accent} />
-            <div className="flex items-center justify-between font-mono text-[10px] text-slate-500">
+            <div className="flex items-center justify-between font-mono text-[10px] text-secondary">
               <span>encode cost / frame</span>
               <span style={{ color: accent }}>{stats.encode_ms_avg.toFixed(2)} ms</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <Metric
               label="RAM"
               value={formatBytes(stats.process_rss_bytes, 0)}
               sub={stats.state === "idle" ? "idle footprint" : "engine + ring"}
-              accent="#76ff9c"
+              accent="var(--color-ink)"
             />
             <Metric
               label="GPU submit"
               value={`${stats.gpu_submit_ms_avg.toFixed(2)} ms`}
               sub="DXGI acquire→blt"
-              accent="#5eeaff"
+              accent="var(--color-secondary)"
             />
             <Metric
               label="Dropped"
               value={String(stats.dropped_frames)}
               sub={`${stats.device_resets} device reset${stats.device_resets === 1 ? "" : "s"}`}
-              accent={stats.dropped_frames > 0 ? "#ffc94f" : "#e6ecff"}
-            />
-            <Metric
-              label="Hotkey"
-              value={hotkey.toUpperCase()}
-              sub="global · works in-game"
-              accent="#ff4fd8"
+              accent={stats.dropped_frames > 0 ? "var(--color-warning)" : "var(--color-ink)"}
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
-            <span
-              className={cn(
-                "rounded-full border px-2.5 py-1 tracking-[0.12em]",
-                stats.audio_system
-                  ? "border-lime-400/30 bg-lime-400/10 text-lime-200"
-                  : "border-white/10 bg-white/5 text-slate-500",
-              )}
-            >
-              WASAPI LOOPBACK {stats.audio_system ? "ON" : "OFF"}
-            </span>
-            <span
-              className={cn(
-                "rounded-full border px-2.5 py-1 tracking-[0.12em]",
-                stats.audio_mic
-                  ? "border-fuchsia-400/30 bg-fuchsia-500/10 text-fuchsia-200"
-                  : "border-white/10 bg-white/5 text-slate-500",
-              )}
-            >
-              MIC {stats.audio_mic ? "ON" : "OFF"}
-            </span>
-            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 tracking-[0.12em] text-slate-400">
+            <span className="rounded-full border border-edge bg-inset px-2.5 py-1 tracking-[0.12em] text-secondary">
               A/V DRIFT {stats.audio_drift_ms.toFixed(2)} MS
             </span>
-            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 tracking-[0.12em] text-slate-400">
+            <span className="rounded-full border border-edge bg-inset px-2.5 py-1 tracking-[0.12em] text-secondary">
               UPTIME {formatDuration(stats.uptime_seconds)}
             </span>
           </div>
         </div>
       </div>
 
+      <p className="my-4 text-xs text-secondary">Save folder <span className="ml-1 font-mono break-all text-ink">{outputDir || "Windows default clips folder"}</span></p>
+      <AudioCapture settings={settings} stats={stats} onChange={onChange} />
+
       {stats.last_error && (
-        <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 font-mono text-[11px] text-rose-200">
+        <div className="mt-4 rounded-md border border-edge-strong bg-active px-3 py-2 font-mono text-[11px] text-danger">
           {stats.last_error}
         </div>
       )}

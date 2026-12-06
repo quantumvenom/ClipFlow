@@ -112,10 +112,7 @@ pub fn trigger_save(app: AppHandle) {
         let flush_lock = Arc::clone(&state.flush_lock);
         let engine = Arc::clone(&state.engine);
         if !engine.is_running() {
-            let _ = app.emit(
-                EVT_ERROR,
-                "Buffer is not armed — press ARM BUFFER (or Alt+Shift+C) first.",
-            );
+            report_save_error(&app, "Buffer is not armed.".into());
             return;
         }
 
@@ -248,14 +245,33 @@ pub fn trigger_save(app: AppHandle) {
                 }
             }
             Ok(Err((e, _))) => {
-                let _ = app.emit(EVT_ERROR, e.to_string());
+                report_save_error(&app, e.to_string());
             }
             Err(e) => {
-                let _ = app.emit(EVT_ERROR, format!("flush task failed: {e}"));
+                report_save_error(&app, format!("flush task failed: {e}"));
             }
         }
     });
 }
+
+fn report_save_error(app: &AppHandle, message: String) {
+    use tauri_plugin_notification::NotificationExt;
+
+    log::warn!("[clipflow] replay save failed: {message}");
+    let _ = app.emit(EVT_ERROR, &message);
+    if !app
+        .get_webview_window("main")
+        .is_some_and(|window| window.is_focused().unwrap_or(false))
+    {
+        let _ = app
+            .notification()
+            .builder()
+            .title("ClipFlow could not save replay")
+            .body(message)
+            .show();
+    }
+}
+
 
 pub fn trigger_toggle(app: AppHandle) {
     tauri::async_runtime::spawn(async move {

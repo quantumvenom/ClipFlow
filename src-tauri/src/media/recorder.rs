@@ -198,6 +198,12 @@ pub struct EngineStats {
     pub device_resets: u32,
     pub audio_system: bool,
     pub audio_mic: bool,
+    #[serde(default, rename = "audioSources")]
+    pub audio_sources: Vec<String>,
+    #[serde(default, rename = "audioMicSource")]
+    pub audio_mic_source: Option<String>,
+    #[serde(default)]
+    pub audio_packets: usize,
     pub audio_drift_ms: f32,
     /// `Some(reason)` when the WASAPI/AAC audio path could not produce audio
     /// (e.g. the render device is held in exclusive mode by a game). Null when
@@ -428,11 +434,16 @@ impl RollingRingBuffer {
             .cloned()
             .collect();
 
-        let audio_start = video.first().map(|p| p.pts_hns).unwrap_or(0);
+        let Some(first) = video.first() else {
+            return (video, Vec::new());
+        };
+        let last = video.last().unwrap();
+        let audio_start = first.pts_hns;
+        let audio_end = last.pts_hns + last.duration_hns;
         let audio: Vec<EncodedPacket> = self
             .audio
             .iter()
-            .filter(|p| p.generation == generation && p.pts_hns + p.duration_hns >= audio_start)
+            .filter(|p| p.generation == generation && p.pts_hns >= audio_start && p.pts_hns + p.duration_hns <= audio_end)
             .cloned()
             .collect();
 
@@ -445,6 +456,8 @@ impl RollingRingBuffer {
 // ---------------------------------------------------------------------------
 
 struct SharedState {
+    audio_sources: Arc<Mutex<Vec<String>>>,
+    audio_mic_source: Arc<Mutex<Option<String>>>,
     running: AtomicBool,
     stop_requested: AtomicBool,
     pub(super) force_device_reset: AtomicBool,
@@ -472,6 +485,8 @@ struct SharedState {
 impl SharedState {
     fn new(cfg: &RecorderConfig) -> Self {
         Self {
+            audio_sources: Arc::new(Mutex::new(Vec::new())),
+            audio_mic_source: Arc::new(Mutex::new(None)),
             running: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
             force_device_reset: AtomicBool::new(false),
@@ -582,7 +597,18 @@ impl CaptureEngine {
 
     pub fn stats(&self) -> EngineStats {
         let cfg = self.config.read().clone();
-        let ring = self.shared.ring.lock();
+        let (buffered_seconds, ring_bytes, ring_frames, audio_packets) = {
+            let ring = self.shared.ring.lock();
+            (
+                ring.span_seconds(),
+                ring.bytes() as u64,
+                ring.video_frames() as u32,
+                ring.audio.len(),
+            )
+        };
+        let audio_error = self.audio_error.lock().clone();
+        let audio_sources = self.shared.audio_sources.lock().clone();
+        let audio_mic_source = self.shared.audio_mic_source.lock().clone();
         let frames = self.shared.frames_encoded.load(Ordering::Relaxed).max(1);
         let (w, h) = *self.shared.dimensions.read();
 
@@ -595,9 +621,9 @@ impl CaptureEngine {
             bitrate_kbps: cfg.bitrate_kbps,
             capture_fps: *self.shared.capture_fps.read(),
             buffer_seconds: cfg.buffer_seconds,
-            buffered_seconds: ring.span_seconds(),
-            ring_bytes: ring.bytes() as u64,
-            ring_frames: ring.video_frames() as u32,
+            buffered_seconds,
+            ring_bytes,
+            ring_frames,
             process_rss_bytes: process_rss_bytes(),
             encode_ms_avg: (self.shared.encode_ns_total.load(Ordering::Relaxed) as f64
                 / frames as f64
@@ -608,9 +634,12 @@ impl CaptureEngine {
             dropped_frames: self.shared.dropped_frames.load(Ordering::Relaxed),
             device_resets: self.shared.device_resets.load(Ordering::Relaxed),
             audio_system: cfg.capture_system_audio,
-            audio_mic: cfg.capture_microphone,
+            audio_mic: audio_mic_source.is_some(),
             audio_drift_ms: *self.shared.audio_drift_ms.read(),
-            audio_error: self.audio_error.lock().clone(),
+            audio_error,
+            audio_sources,
+            audio_mic_source,
+            audio_packets,
             privacy_active: self.shared.privacy_gate.load(Ordering::Acquire),
             uptime_seconds: self
                 .shared
@@ -646,6 +675,7 @@ impl CaptureEngine {
         *self.shared.started_at.lock() = Some(Instant::now());
         self.shared.set_state(EngineState::Starting);
 
+        let clock = CaptureClock::new();
         // Audio first: WASAPI needs a couple of hundred ms to spin up its
         // endpoint, and starting it early keeps A/V aligned from frame zero.
         if cfg.capture_system_audio || cfg.capture_microphone {
@@ -670,6 +700,9 @@ impl CaptureEngine {
                 Arc::clone(&self.shared.ring),
                 Arc::clone(&self.shared.generation),
                 Arc::clone(&self.audio_error),
+                Arc::clone(&self.shared.audio_sources),
+                Arc::clone(&self.shared.audio_mic_source),
+                clock,
             ) {
                 Ok(a) => *self.audio.lock() = Some(a),
                 Err(e) => {
@@ -692,7 +725,7 @@ impl CaptureEngine {
                 // must also never starve the game: "above normal" is the sweet
                 // spot measured across NVENC/AMF/QSV on 6-16 core parts.
                 set_thread_priority_above_normal();
-                capture_thread_main(shared, thread_cfg, fmt);
+                platform::capture_loop(shared, thread_cfg, fmt, clock);
             })
             .map_err(|e| RecorderError::Other(format!("failed to spawn capture thread: {e}")))?;
         *self.worker.lock() = Some(handle);
@@ -890,7 +923,8 @@ mod win {
     }
 
     // -------------------------------------------------------------- clock
-    pub(super) struct QpcClock {
+    #[derive(Clone, Copy)]
+    pub(in crate::media) struct QpcClock {
         freq: i64,
         origin: i64,
     }
@@ -909,7 +943,11 @@ mod win {
             }
         }
 
-        /// Converts a raw QPC stamp (as handed out by DXGI/WASAPI) into engine
+        pub fn origin_hns(&self) -> i64 {
+            (self.origin as i128 * HNS_PER_SECOND as i128 / self.freq as i128) as i64
+        }
+
+        /// Converts a raw DXGI QPC stamp into engine
         /// time. Both A and V use this, which is what kills drift.
         pub fn to_hns(&self, qpc: i64) -> i64 {
             ((qpc - self.origin) as i128 * HNS_PER_SECOND as i128 / self.freq as i128) as i64
@@ -1197,25 +1235,26 @@ mod win {
                 let mut in_view: Option<ID3D11VideoProcessorInputView> = None;
                 self.vdevice
                     .CreateVideoProcessorInputView(src, &self.enumerator, &ivd, Some(&mut in_view))
-                    .map_err(hr)?;
+                    .map_err(|e| RecorderError::Other(format!("CreateVideoProcessorInputView: {}", hr(e))))?;
                 let in_view =
                     in_view.ok_or_else(|| RecorderError::Other("no vp input view".into()))?;
 
-                let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                     Enable: TRUE,
                     OutputIndex: 0,
                     InputFrameOrField: 0,
                     PastFrames: 0,
                     FutureFrames: 0,
-                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view.clone())),
+                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
                     ..Default::default()
                 };
 
                 let result = self
                     .vcontext
-                    .VideoProcessorBlt(&self.processor, &self.out_view, 0, &[stream]);
+                    .VideoProcessorBlt(&self.processor, &self.out_view, 0, std::slice::from_ref(&stream));
+                std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
 
-                result.map_err(hr)
+                result.map_err(|e| RecorderError::Other(format!("VideoProcessorBlt: {}", hr(e))))
             }
         }
     }
@@ -1224,11 +1263,15 @@ mod win {
     pub(super) struct HardwareEncoder {
         transform: IMFTransform,
         events: Option<IMFMediaEventGenerator>,
-        _dxgi_manager: IMFDXGIDeviceManager,
+        _dxgi_manager: Option<IMFDXGIDeviceManager>,
+        software_input: Option<(ID3D11DeviceContext, ID3D11Texture2D)>,
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
         pub info: EncoderInfo,
         pub header: VideoFormatHeader,
         async_mode: bool,
         pending_input: u32,
+        pending_output: u32,
         width: u32,
         height: u32,
         fps: u32,
@@ -1244,6 +1287,7 @@ mod win {
             codec: Codec,
             adapter_name: &str,
             vram_mb: u64,
+            software_only: bool,
         ) -> RResult<Self> {
             unsafe {
                 let subtype = match codec {
@@ -1264,20 +1308,22 @@ mod win {
 
                 let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
                 let mut count: u32 = 0;
-                MFTEnumEx(
-                    MFT_CATEGORY_VIDEO_ENCODER,
-                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                    Some(&in_info),
-                    Some(&out_info),
-                    &mut activates,
-                    &mut count,
-                )
-                .map_err(hr)?;
+                if !software_only {
+                    MFTEnumEx(
+                        MFT_CATEGORY_VIDEO_ENCODER,
+                        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                        Some(&in_info),
+                        Some(&out_info),
+                        &mut activates,
+                        &mut count,
+                    )
+                    .map_err(hr)?;
+                }
 
                 let mut chosen: Option<(IMFActivate, String)> = None;
                 if count > 0 && !activates.is_null() {
-                    let slice = std::slice::from_raw_parts(activates, count as usize);
-                    for act in slice.iter().flatten() {
+                    let slice = std::slice::from_raw_parts_mut(activates, count as usize);
+                    for act in slice.iter_mut().filter_map(Option::take) {
                         let mut name = PWSTR::null();
                         let mut len = 0u32;
                         let friendly = if act
@@ -1293,7 +1339,7 @@ mod win {
                             "Hardware Encoder".to_string()
                         };
                         if chosen.is_none() {
-                            chosen = Some((act.clone(), friendly));
+                            chosen = Some((act, friendly));
                         }
                     }
                     windows::Win32::System::Com::CoTaskMemFree(Some(
@@ -1320,6 +1366,8 @@ mod win {
                 };
 
                 // 3. Async unlock + low latency BEFORE any type negotiation.
+                let codec = if hardware { codec } else { Codec::H264 };
+                let subtype = if hardware { subtype } else { MFVideoFormat_H264 };
                 let attrs = transform.GetAttributes().ok();
                 let mut async_mode = false;
                 if let Some(a) = attrs.as_ref() {
@@ -1328,24 +1376,41 @@ mod win {
                         async_mode = true;
                     }
                     let _ = a.SetUINT32(&MF_LOW_LATENCY, 1);
-                    // Never let the MFT hold more than 1 frame: latency > memory.
-                    let _ = a.SetUINT32(&MF_SA_D3D11_AWARE, 1);
                 }
 
                 // 4. Bind our D3D11 device so the MFT reads the NV12 texture in
                 //    place (true zero-copy; no staging, no PCIe round trip).
-                let mut reset_token = 0u32;
-                let mut manager: Option<IMFDXGIDeviceManager> = None;
-                MFCreateDXGIDeviceManager(&mut reset_token, &mut manager).map_err(hr)?;
-                let manager =
-                    manager.ok_or_else(|| RecorderError::Other("no dxgi manager".into()))?;
-                manager.ResetDevice(device, reset_token).map_err(hr)?;
-                transform
-                    .ProcessMessage(
-                        MFT_MESSAGE_SET_D3D_MANAGER,
-                        manager.as_raw() as usize,
-                    )
-                    .map_err(hr)?;
+                let (manager, software_input) = if hardware {
+                    let mut reset_token = 0u32;
+                    let mut manager: Option<IMFDXGIDeviceManager> = None;
+                    MFCreateDXGIDeviceManager(&mut reset_token, &mut manager).map_err(hr)?;
+                    let manager =
+                        manager.ok_or_else(|| RecorderError::Other("no dxgi manager".into()))?;
+                    manager.ResetDevice(device, reset_token).map_err(hr)?;
+                    transform
+                        .ProcessMessage(
+                            MFT_MESSAGE_SET_D3D_MANAGER,
+                            manager.as_raw() as usize,
+                        )
+                        .map_err(hr)?;
+                    (Some(manager), None)
+                } else {
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: width,
+                        Height: height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_NV12,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        ..Default::default()
+                    };
+                    let mut staging = None;
+                    device.CreateTexture2D(&desc, None, Some(&mut staging)).map_err(hr)?;
+                    let staging = staging.ok_or_else(|| RecorderError::Other("no NV12 staging texture".into()))?;
+                    (None, Some((device.GetImmediateContext().map_err(hr)?, staging)))
+                };
 
                 // 5. Output type first - that is the MFT contract.
                 let out_type = MFCreateMediaType().map_err(hr)?;
@@ -1408,7 +1473,7 @@ mod win {
                 }
 
                 let events: Option<IMFMediaEventGenerator> = if async_mode {
-                    transform.cast().ok()
+                    Some(transform.cast().map_err(hr)?)
                 } else {
                     None
                 };
@@ -1441,6 +1506,9 @@ mod win {
                     transform,
                     events,
                     _dxgi_manager: manager,
+                    software_input,
+                    device: device.clone(),
+                    context: device.GetImmediateContext().map_err(hr)?,
                     info: EncoderInfo {
                         vendor,
                         friendly_name: friendly,
@@ -1461,6 +1529,7 @@ mod win {
                     },
                     async_mode,
                     pending_input: 0,
+                    pending_output: 0,
                     width,
                     height,
                     fps,
@@ -1476,31 +1545,66 @@ mod win {
             pts_hns: i64,
             duration_hns: i64,
             force_key: bool,
-        ) -> RResult<()> {
+        ) -> RResult<bool> {
             unsafe {
                 if self.async_mode {
                     // Async MFTs must be driven by METransformNeedInput.
-                    self.pump_events(true)?;
+                    self.pump_events()?;
                     if self.pending_input == 0 {
-                        return Ok(()); // encoder is saturated; caller drops the frame
+                        return Ok(false); // encoder is saturated; caller drops the frame
                     }
                     self.pending_input -= 1;
                 }
 
-                let buffer = MFCreateDXGISurfaceBuffer(
-                    &ID3D11Texture2D::IID,
-                    texture,
-                    0,
-                    false,
-                )
-                .map_err(hr)?;
-
-                // 2D buffers report their length lazily; the MFT needs it set.
-                if let Ok(b2d) = buffer.cast::<IMF2DBuffer>() {
-                    if let Ok(len) = b2d.GetContiguousLength() {
-                        let _ = buffer.SetCurrentLength(len);
+                let buffer = if let Some((context, staging)) = &self.software_input {
+                    let rows = self.height + self.height / 2;
+                    let size = self.width * rows;
+                    let buffer = MFCreateMemoryBuffer(size).map_err(hr)?;
+                    context.CopyResource(staging, texture);
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(hr)?;
+                    let mut dst = std::ptr::null_mut();
+                    let locked = buffer.Lock(&mut dst, None, None);
+                    if locked.is_ok() {
+                        let src = mapped.pData.cast::<u8>();
+                        for row in 0..rows as usize {
+                            std::ptr::copy_nonoverlapping(
+                                src.add(row * mapped.RowPitch as usize),
+                                dst.add(row * self.width as usize),
+                                self.width as usize,
+                            );
+                        }
                     }
-                }
+                    context.Unmap(staging, 0);
+                    locked.map_err(hr)?;
+                    buffer.Unlock().map_err(hr)?;
+                    buffer.SetCurrentLength(size).map_err(hr)?;
+                    buffer
+                } else {
+                    // The asynchronous encoder can retain the input after
+                    // ProcessInput returns. Give each sample its own surface.
+                    let mut desc = D3D11_TEXTURE2D_DESC::default();
+                    texture.GetDesc(&mut desc);
+                    let mut surface = None;
+                    self.device.CreateTexture2D(&desc, None, Some(&mut surface)).map_err(hr)?;
+                    let surface = surface.ok_or_else(|| RecorderError::Other("no encoder input texture".into()))?;
+                    self.context.CopyResource(&surface, texture);
+                    let buffer = MFCreateDXGISurfaceBuffer(
+                        &ID3D11Texture2D::IID,
+                        &surface,
+                        0,
+                        false,
+                    )
+                    .map_err(hr)?;
+
+                    // 2D buffers report their length lazily; the MFT needs it set.
+                    if let Ok(b2d) = buffer.cast::<IMF2DBuffer>() {
+                        if let Ok(len) = b2d.GetContiguousLength() {
+                            let _ = buffer.SetCurrentLength(len);
+                        }
+                    }
+                    buffer
+                };
 
                 let sample = MFCreateSample().map_err(hr)?;
                 sample.AddBuffer(&buffer).map_err(hr)?;
@@ -1511,9 +1615,9 @@ mod win {
                 }
 
                 match self.transform.ProcessInput(0, &sample, 0) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.code() == MF_E_NOTACCEPTING => Ok(()),
-                    Err(e) => Err(hr(e)),
+                    Ok(()) => Ok(true),
+                    Err(e) if e.code() == MF_E_NOTACCEPTING => Ok(false),
+                    Err(e) => Err(RecorderError::Other(format!("ProcessInput: {}", hr(e)))),
                 }
             }
         }
@@ -1521,38 +1625,55 @@ mod win {
         /// Drains every ready access unit into `sink`.
         pub fn drain(&mut self, mut sink: impl FnMut(Vec<u8>, i64, i64, bool)) -> RResult<()> {
             unsafe {
-                if self.async_mode {
-                    self.pump_events(false)?;
-                }
-
-                loop {
+                self.pump_events()?;
+                while !self.async_mode || self.pending_output > 0 {
+                    let info = self.transform.GetOutputStreamInfo(0).map_err(hr)?;
+                    let provides_samples = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
+                        | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
+                    let sample = if info.dwFlags & provides_samples == 0 {
+                        let sample = MFCreateSample().map_err(hr)?;
+                        let buffer = MFCreateAlignedMemoryBuffer(
+                            info.cbSize,
+                            info.cbAlignment.saturating_sub(1),
+                        )
+                        .map_err(hr)?;
+                        sample.AddBuffer(&buffer).map_err(hr)?;
+                        Some(sample)
+                    } else {
+                        None
+                    };
                     let mut status = 0u32;
                     let mut out = [MFT_OUTPUT_DATA_BUFFER {
                         dwStreamID: 0,
-                        pSample: std::mem::ManuallyDrop::new(None),
+                        pSample: std::mem::ManuallyDrop::new(sample),
                         dwStatus: 0,
                         pEvents: std::mem::ManuallyDrop::new(None),
                     }];
 
-                    match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                    if self.async_mode {
+                        self.pending_output -= 1;
+                    }
+                    let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                    let sample = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+                    drop(std::mem::ManuallyDrop::take(&mut out[0].pEvents));
+                    match result {
                         Ok(()) => {}
-                        Err(e)
-                            if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT
-                                || e.code() == MF_E_TRANSFORM_STREAM_CHANGE =>
-                        {
-                            if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                                self.renegotiate_output()?;
-                                continue;
-                            }
+                        Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                            self.renegotiate_output()?;
+                            continue;
+                        }
+                        Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT && !self.async_mode => {
                             return Ok(());
                         }
-                        Err(e) => return Err(hr(e)),
+                        Err(e) => return Err(RecorderError::Other(format!("ProcessOutput: {}", hr(e)))),
                     }
 
-                    let sample = match std::mem::ManuallyDrop::take(&mut out[0].pSample) {
-                        Some(s) => s,
-                        None => return Ok(()),
-                    };
+                    let Some(sample) = sample else { continue };
+                    if out[0].dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32
+                        == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32
+                    {
+                        continue;
+                    }
 
                     let pts = sample.GetSampleTime().unwrap_or(0);
                     let dur = sample
@@ -1572,33 +1693,28 @@ mod win {
 
                     sink(payload, pts, dur, keyframe);
                 }
+                Ok(())
             }
         }
 
-        /// Async MFT event pump. `block` waits (bounded) for the next event.
-        unsafe fn pump_events(&mut self, block: bool) -> RResult<()> {
-            let Some(gen) = self.events.clone() else {
-                self.pending_input = 1;
+        /// Retain both event credits without blocking the capture thread.
+        unsafe fn pump_events(&mut self) -> RResult<()> {
+            let Some(gen) = &self.events else {
                 return Ok(());
             };
-
-            let flags = if block { 0 } else { MF_EVENT_FLAG_NO_WAIT.0 as u32 };
             loop {
-                let evt = match gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(flags)) {
-                    Ok(e) => e,
+                let event = match gen.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                    Ok(event) => event,
                     Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
-                    Err(e) if e.code() == MF_E_MULTIPLE_SUBSCRIBERS => return Ok(()),
                     Err(e) => return Err(hr(e)),
                 };
-                let kind = evt.GetType().unwrap_or(0);
-                match me_transform_need_input_or(kind) {
-                    EventKind::NeedInput => {
-                        self.pending_input += 1;
-                        return Ok(());
-                    }
-                    EventKind::HaveOutput => return Ok(()),
-                    EventKind::DrainComplete => return Ok(()),
-                    EventKind::Other => continue,
+                let status = event.GetStatus().map_err(hr)?;
+                status.ok().map_err(hr)?;
+                let kind = MF_EVENT_TYPE(event.GetType().map_err(hr)? as i32);
+                if kind == METransformNeedInput {
+                    self.pending_input += 1;
+                } else if kind == METransformHaveOutput {
+                    self.pending_output += 1;
                 }
             }
         }
@@ -1644,25 +1760,6 @@ mod win {
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             }
-        }
-    }
-
-    pub(super) enum EventKind {
-        NeedInput,
-        HaveOutput,
-        DrainComplete,
-        Other,
-    }
-
-    fn me_transform_need_input_or(kind: u32) -> EventKind {
-        const NEED_INPUT: u32 = 601; // METransformNeedInput
-        const HAVE_OUTPUT: u32 = 602; // METransformHaveOutput
-        const DRAIN_COMPLETE: u32 = 603; // METransformDrainComplete
-        match kind {
-            NEED_INPUT => EventKind::NeedInput,
-            HAVE_OUTPUT => EventKind::HaveOutput,
-            DRAIN_COMPLETE => EventKind::DrainComplete,
-            _ => EventKind::Other,
         }
     }
 
@@ -1879,6 +1976,7 @@ mod win {
         shared: Arc<SharedState>,
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
+        clock: CaptureClock,
     ) {
         let _session = match MfSession::new() {
             Ok(s) => s,
@@ -1888,8 +1986,9 @@ mod win {
             }
         };
 
-        let clock = QpcClock::new();
         let mut backoff_ms = 40u64;
+        let mut software_only = false;
+        let mut output_errors = 0;
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
             // ---------------- build (or rebuild) the graphics stack -------
@@ -1934,9 +2033,15 @@ mod win {
                 cfg.codec,
                 &gfx.adapter_name,
                 gfx.vram_mb,
+                software_only,
             ) {
                 Ok(e) => e,
                 Err(e) => {
+                    if !software_only {
+                        log::warn!("[clipflow] encoder setup failed, retrying with software H.264: {e}");
+                        software_only = true;
+                        continue 'outer;
+                    }
                     shared.fail(format!("encoder: {e}"));
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(2_000);
@@ -2012,13 +2117,35 @@ mod win {
                 };
 
                 let mut texture: Option<ID3D11Texture2D> = None;
+                let acquired = acquire.is_ok();
                 match acquire {
                     Ok(()) => {
                         if let Some(res) = resource.as_ref() {
                             match res.cast::<ID3D11Texture2D>() {
                                 Ok(t) => {
-                                    last_texture = Some(t.clone());
-                                    texture = Some(t);
+                                    // DXGI owns the acquired surface until ReleaseFrame.
+                                    // Keep a private copy for frames with no desktop updates.
+                                    if last_texture.is_none() {
+                                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                                        unsafe {
+                                            t.GetDesc(&mut desc);
+                                            desc.Usage = D3D11_USAGE_DEFAULT;
+                                            desc.BindFlags = D3D11_BIND_RENDER_TARGET.0 as u32;
+                                            desc.CPUAccessFlags = 0;
+                                            desc.MiscFlags = 0;
+                                            if let Err(e) = gfx.device.CreateTexture2D(
+                                                &desc, None, Some(&mut last_texture),
+                                            ) {
+                                                log::warn!("[clipflow] desktop texture allocation: {e}");
+                                            }
+                                        }
+                                    }
+                                    if let Some(cached) = &last_texture {
+                                        unsafe { gfx.context.CopyResource(cached, &t) };
+                                        texture = Some(cached.clone());
+                                    } else {
+                                        texture = Some(t);
+                                    }
                                 }
                                 Err(e) => {
                                     log::warn!("[clipflow] frame cast failed: {e}");
@@ -2033,7 +2160,6 @@ mod win {
                     }
                     Err(e) if is_device_lost(&e) => {
                         log::warn!("[clipflow] device lost during acquire: {e}");
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
                         shared.device_resets.fetch_add(1, Ordering::Relaxed);
                         shared.generation.fetch_add(1, Ordering::AcqRel);
                         shared.set_state(EngineState::Recovering);
@@ -2048,7 +2174,6 @@ mod win {
                     Err(e) => {
                         log::warn!("[clipflow] acquire error: {e}");
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
                         continue;
                     }
                 }
@@ -2072,13 +2197,31 @@ mod win {
                         let submit_ns = submit_start.elapsed().as_nanos() as u64;
                         let encode_start = Instant::now();
 
-                        if let Err(e) =
-                            encoder.submit(&converter.nv12, pts, frame_hns, force_key)
-                        {
-                            log::warn!("[clipflow] encoder submit failed: {e}");
-                            shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            force_key = false;
+                        match encoder.submit(&converter.nv12, pts, frame_hns, force_key) {
+                            Ok(true) => {
+                                force_key = false;
+                                shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
+                                shared.submit_ns_total.fetch_add(submit_ns, Ordering::Relaxed);
+                                fps_frames += 1;
+                            }
+                            Ok(false) => {
+                                shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                                if acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                if encoder.info.hardware {
+                                    log::warn!("[clipflow] hardware encoder submit failed: {e}");
+                                    software_only = true;
+                                    shared.generation.fetch_add(1, Ordering::AcqRel);
+                                    shared.ring.lock().clear();
+                                    continue 'outer;
+                                }
+                                shared.fail(format!("Software H.264 input failed: {e}"));
+                                return;
+                            }
                         }
 
                         let ring = Arc::clone(&shared.ring);
@@ -2096,21 +2239,34 @@ mod win {
 
                         if let Err(e) = drain {
                             log::warn!("[clipflow] encoder drain failed: {e}");
+                            if encoder.info.hardware {
+                                if acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                software_only = true;
+                                shared.generation.fetch_add(1, Ordering::AcqRel);
+                                shared.ring.lock().clear();
+                                continue 'outer;
+                            }
+                            output_errors += 1;
+                            if output_errors >= 3 {
+                                if acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                shared.fail(format!("Software H.264 output failed: {e}"));
+                                return;
+                            }
+                        } else {
+                            output_errors = 0;
                         }
-
-                        shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
                         shared
                             .encode_ns_total
                             .fetch_add(encode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        shared.submit_ns_total.fetch_add(submit_ns, Ordering::Relaxed);
-                        fps_frames += 1;
                     }
                 }
 
-                // Always release, even on the timeout path - DXGI reference
-                // counts the frame and will refuse the next acquire otherwise.
-                unsafe {
-                    let _ = gfx.duplication.ReleaseFrame();
+                if acquired {
+                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
                 }
 
                 if fps_window.elapsed() >= Duration::from_millis(500) {
@@ -2169,6 +2325,7 @@ mod sim {
         shared: Arc<SharedState>,
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
+        _clock: CaptureClock,
     ) {
         let w = if cfg.width == 0 { 1920 } else { cfg.width };
         let h = if cfg.height == 0 { 1080 } else { cfg.height };
@@ -2252,13 +2409,20 @@ use win as platform;
 #[cfg(any(not(windows), feature = "headless-sim"))]
 use sim as platform;
 
-fn capture_thread_main(
-    shared: Arc<SharedState>,
-    cfg: RecorderConfig,
-    fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
-) {
-    platform::capture_loop(shared, cfg, fmt);
+#[cfg(all(windows, not(feature = "headless-sim")))]
+pub(super) use win::QpcClock as CaptureClock;
+
+#[cfg(any(not(windows), feature = "headless-sim"))]
+#[derive(Clone, Copy)]
+pub(super) struct CaptureClock;
+
+#[cfg(any(not(windows), feature = "headless-sim"))]
+impl CaptureClock {
+    fn new() -> Self {
+        Self
+    }
 }
+
 
 fn mux_packets_to_mp4(
     path: &Path,
@@ -2355,5 +2519,48 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
             primary: true,
             adapter: "Virtual Adapter".into(),
         }]
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_only_keeps_audio_packets_inside_the_video_window() {
+        let mut ring = RollingRingBuffer::new(10, 32);
+        for pts_hns in [100, 200] {
+            ring.push(EncodedPacket {
+                track: TrackKind::Video,
+                data: Arc::from([1]),
+                pts_hns,
+                duration_hns: 100,
+                keyframe: true,
+                generation: 1,
+            });
+        }
+        for pts_hns in [80, 100, 270, 285, 310] {
+            ring.push(EncodedPacket {
+                track: TrackKind::Audio,
+                data: Arc::from([1]),
+                pts_hns,
+                duration_hns: 30,
+                keyframe: true,
+                generation: 1,
+            });
+        }
+        let (_, audio) = ring.snapshot(None);
+        assert_eq!(audio.iter().map(|p| p.pts_hns).collect::<Vec<_>>(), [100, 270]);
+        ring.video.clear();
+        assert!(ring.snapshot(None).1.is_empty());
+    }
+
+    #[test]
+    fn stats_snapshot_does_not_deadlock_and_reflects_live_mic() {
+        let engine = CaptureEngine::new();
+        engine.config.write().capture_microphone = true;
+        let s = engine.stats();
+        assert!(!s.audio_mic);
+        assert!(s.audio_mic_source.is_none());
     }
 }

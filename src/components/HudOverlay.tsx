@@ -46,7 +46,8 @@ export default function HudOverlay() {
 
   // The save button is only useful (and safe) while a buffer is armed AND a
   // game is actually being captured — with privacy active the ring is empty.
-  const canSave = armed && !stats?.privacy_active;
+  const recording = armed && !stats?.privacy_active;
+  const canSave = recording;
 
   const handleSave = async () => {
     // Not armed / privacy: the click stays silent — the hover title explains
@@ -101,54 +102,44 @@ export default function HudOverlay() {
       style={{ cursor: "grab" }}
     >
       <div
-        className={cn(
-          "flex h-[48px] items-center gap-2.5 rounded-2xl border px-4 shadow-xl",
-          armed
-            ? "border-rose-400/60 bg-[#0a0a12]/90 shadow-[0_0_22px_-2px_rgba(255,70,90,0.6)]"
-            : "border-white/15 bg-[#0a0a12]/75",
-        )}
+        className="flex h-[48px] items-center gap-2.5 rounded-full border border-edge-strong bg-base px-4 text-ink"
       >
         <span
           className={cn(
             "h-2.5 w-2.5 shrink-0 rounded-full",
-            armed
-              ? "animate-rec bg-rose-400 shadow-[0_0_10px_#ff4d5e]"
-              : "bg-slate-600",
+            recording
+              ? "bg-danger"
+              : "bg-edge-strong",
           )}
         />
         <span
           className={cn(
             "text-[13px] font-semibold tracking-[0.18em]",
-            armed ? "text-rose-100" : "text-slate-400",
+            recording ? "text-danger" : "text-ink",
           )}
         >
-          {armed ? "REC" : "STANDBY"}
+          {stats?.privacy_active ? "PAUSED" : armed ? "REC" : "STANDBY"}
         </span>
 
-        <span className="text-[12px] tracking-[0.1em] text-slate-300">
+        <span className="text-[12px] tracking-[0.1em] text-ink">
           {armed ? `${buffered}s/${total}s` : `${total}s buffer`}
         </span>
 
         {armed && res && (
           <>
-            <span className="text-[10px] text-slate-600">·</span>
-            <span className="text-[11px] tracking-[0.08em] text-slate-400">{res}</span>
+            <span className="text-[10px] text-secondary">·</span>
+            <span className="text-[11px] tracking-[0.08em] text-secondary">{res}</span>
           </>
         )}
         {armed && mbps && (
           <>
-            <span className="text-[10px] text-slate-600">·</span>
-            <span className="text-[11px] tracking-[0.08em] text-slate-400">{mbps}</span>
+            <span className="text-[10px] text-secondary">·</span>
+            <span className="text-[11px] tracking-[0.08em] text-secondary">{mbps}</span>
           </>
         )}
 
-        {stats?.privacy_active && (
-          <span className="rounded-md border border-amber-300/50 bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.14em] text-amber-200">
-            🔒 PRIV
-          </span>
-        )}
 
-        <div className="h-5 w-px bg-white/15" />
+        <div className="h-5 w-px bg-inset" />
 
         <button
           onMouseDown={(e) => e.stopPropagation()}
@@ -161,12 +152,12 @@ export default function HudOverlay() {
               : `Arm the rolling buffer (${hotkeys?.toggle ?? "Alt+Shift+C"})`)
           }
           className={cn(
-            "rounded-lg border px-2.5 py-1 text-[10px] font-semibold tracking-[0.14em] transition",
+            "rounded-md border px-2.5 py-1 text-[10px] font-semibold tracking-[0.14em] transition",
             toggleError
-              ? "border-rose-400/70 bg-rose-500/20 text-rose-100"
+              ? "border-edge-strong bg-active text-danger"
               : armed
-                ? "border-rose-300/40 bg-rose-400/10 text-rose-100 hover:bg-rose-400/20"
-                : "border-lime-300/40 bg-lime-400/10 text-lime-100 hover:bg-lime-400/20",
+                ? "border-edge-strong bg-active text-ink hover:bg-hover"
+                : "border-edge-strong bg-active text-healthy hover:bg-hover",
             toggling && "cursor-wait opacity-60",
           )}
         >
@@ -185,14 +176,14 @@ export default function HudOverlay() {
                 : saveError ?? `Save the last moments (${hotkeys?.save ?? "Alt+C"})`
           }
           className={cn(
-            "rounded-lg border px-2.5 py-1 text-[10px] font-semibold tracking-[0.14em] transition",
+            "rounded-md border px-2.5 py-1 text-[10px] font-semibold tracking-[0.14em] transition",
             save === "ok"
-              ? "border-lime-300/70 bg-lime-400/20 text-lime-100"
+              ? "border-edge-strong bg-active text-healthy"
               : save === "err"
-                ? "border-rose-400/70 bg-rose-500/20 text-rose-100"
+                ? "border-edge-strong bg-active text-danger"
                 : !canSave || save === "saving" || toggling
-                  ? "cursor-not-allowed border-cyan-300/20 bg-cyan-400/[0.06] text-cyan-100/50"
-                  : "border-cyan-300/40 bg-cyan-400/10 text-cyan-100 hover:bg-cyan-400/20 active:scale-[0.97]",
+                  ? "cursor-not-allowed border-edge-strong bg-inset text-secondary opacity-60"
+                  : "border-edge-strong bg-active text-ink hover:bg-hover active:scale-[0.97]",
           )}
         >
           {save === "saving" ? "SAVING…" : save === "ok" ? "✓ SAVED" : save === "err" ? "✕ FAILED" : "⎙ SAVE"}

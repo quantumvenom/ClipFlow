@@ -10,7 +10,7 @@ function StatBox({
   label,
   value,
   sub,
-  accent = "text-slate-100",
+  accent = "text-ink",
 }: {
   label: string;
   value: string;
@@ -18,10 +18,10 @@ function StatBox({
   accent?: string;
 }) {
   return (
-    <div className="rounded-xl border border-white/5 bg-black/25 px-3 py-2.5">
-      <div className="font-mono text-[9px] tracking-[0.18em] text-slate-600">{label}</div>
+    <div className="rounded-md border border-edge bg-inset px-3 py-2.5">
+      <div className="font-mono text-[9px] tracking-[0.18em] text-secondary">{label}</div>
       <div className={`mt-1 font-mono text-[15px] font-semibold ${accent}`}>{value}</div>
-      {sub && <div className="mt-0.5 font-mono text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="mt-0.5 font-mono text-[10px] text-secondary">{sub}</div>}
     </div>
   );
 }
@@ -53,8 +53,8 @@ export default function StatsPanel({ clips }: Props) {
   }, [clips, weekAgo]);
 
   return (
-    <section className="panel rounded-2xl p-4">
-      <h3 className="font-mono text-[11px] tracking-[0.24em] text-cyan-300">
+    <section className="panel rounded-md p-4">
+      <h3 className="font-mono text-[11px] tracking-[0.24em] text-ink">
         CLIP STATS
       </h3>
 
@@ -73,22 +73,22 @@ export default function StatsPanel({ clips }: Props) {
           label="THIS WEEK"
           value={String(stats.thisWeek)}
           sub={formatBytes(stats.thisWeekBytes)}
-          accent="text-lime-300"
+          accent="text-healthy"
         />
         <StatBox
           label="GAMES TAGGED"
           value={String(stats.rows.filter((r) => r.game !== "General").length)}
           sub="clips organised by game"
-          accent="text-fuchsia-300"
+          accent="text-ink"
         />
       </div>
 
-      <div className="mt-4 border-t border-white/5 pt-3">
-        <div className="font-mono text-[10px] tracking-[0.2em] text-slate-500">
+      <div className="mt-4 border-t border-edge pt-3">
+        <div className="font-mono text-[10px] tracking-[0.2em] text-secondary">
           BY GAME
         </div>
         {stats.rows.length === 0 ? (
-          <p className="mt-2 text-[12px] text-slate-500">
+          <p className="mt-2 text-[12px] text-secondary">
             No clips yet — the stats populate after your first Alt+C.
           </p>
         ) : (
@@ -96,16 +96,16 @@ export default function StatsPanel({ clips }: Props) {
             {stats.rows.map((r) => (
               <li key={r.game}>
                 <div className="flex items-center justify-between font-mono text-[10px]">
-                  <span className="truncate uppercase tracking-[0.14em] text-slate-300">
+                  <span className="truncate uppercase tracking-[0.14em] text-ink">
                     {r.game}
                   </span>
-                  <span className="shrink-0 text-slate-500">
+                  <span className="shrink-0 text-secondary">
                     {r.clips} clip{r.clips === 1 ? "" : "s"} · {formatBytes(r.bytes)}
                   </span>
                 </div>
-                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/40">
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-inset">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-fuchsia-500"
+                    className="h-full rounded-full bg-secondary"
                     style={{ width: `${(r.bytes / stats.maxBytes) * 100}%` }}
                   />
                 </div>
@@ -115,7 +115,7 @@ export default function StatsPanel({ clips }: Props) {
         )}
       </div>
 
-      <p className="mt-3 text-[10px] leading-relaxed text-slate-600">
+      <p className="mt-3 text-[10px] leading-relaxed text-secondary">
         Clips saved with per-game organisation on are tagged by their folder
         (Videos/ClipFlow/&lt;game&gt;/). Clips at the root count as General.
       </p>

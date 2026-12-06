@@ -100,10 +100,10 @@ interface Toast {
 }
 
 const TONE_STYLES: Record<ToastTone, string> = {
-  ok: "border-lime-400/40 bg-lime-400/10 text-lime-100",
-  warn: "border-amber-400/40 bg-amber-400/10 text-amber-100",
-  err: "border-rose-500/40 bg-rose-500/10 text-rose-100",
-  info: "border-cyan-300/40 bg-cyan-400/10 text-cyan-100",
+  ok: "border-edge-strong bg-active text-healthy",
+  warn: "border-edge-strong bg-active text-warning",
+  err: "border-edge-strong bg-active text-danger",
+  info: "border-edge-strong bg-active text-ink",
 };
 
 export default function App() {
@@ -1328,8 +1328,7 @@ export default function App() {
   }, [filtered.length]);
 
   return (
-    <div className="bg-aurora relative flex h-screen w-screen flex-col overflow-hidden bg-[#05060d]">
-      <div className="bg-grid pointer-events-none absolute inset-0 opacity-60" />
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-base">
 
       <TitleBar armed={armed} native={native} version={APP_VERSION} />
 
@@ -1343,7 +1342,8 @@ export default function App() {
           <div className="space-y-5">
             <BufferStatusCard
               stats={stats}
-              hotkey={settings.hotkeySave}
+              settings={settings}
+              onChange={(patch) => void patchSettings(patch)}
               busy={busy}
               eco={ecoState}
               onToggle={handleToggle}
@@ -1353,10 +1353,10 @@ export default function App() {
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <h2 className="font-mono text-[12px] tracking-[0.28em] text-slate-300">
+                  <h2 className="font-serif text-2xl text-ink">
                     CLIP LIBRARY
                   </h2>
-                  <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-500">
+                  <span className="rounded-full border border-edge bg-inset px-2 py-0.5 font-mono text-[10px] text-secondary">
                     {clips.length} clips · {formatBytes(totalBytes)}
                   </span>
                 </div>
@@ -1366,17 +1366,17 @@ export default function App() {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Filter clips…"
-                    className="w-40 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 font-mono text-[11px] text-slate-200 outline-none transition placeholder:text-slate-600 focus:border-cyan-300/50"
+                    className="w-40 rounded-md border border-edge bg-inset px-3 py-1.5 font-mono text-[11px] text-ink outline-none transition placeholder:text-secondary focus:border-edge-strong"
                   />
                   <select
                     value={gameFilter}
                     onChange={(e) => setGameFilter(e.target.value)}
                     title="Filter by game"
-                    className="rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 outline-none transition hover:border-white/25 focus:border-cyan-300/50"
+                    className="rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none transition hover:border-edge-strong focus:border-edge-strong"
                   >
-                    <option value="all" className="bg-[#0a0d1a]">ALL GAMES</option>
+                    <option value="all" className="bg-inset">ALL GAMES</option>
                     {games.map((g) => (
-                      <option key={g} value={g} className="bg-[#0a0d1a]">
+                      <option key={g} value={g} className="bg-inset">
                         {g.toUpperCase()}
                       </option>
                     ))}
@@ -1385,23 +1385,23 @@ export default function App() {
                     value={sortKey}
                     onChange={(e) => setSortKey(e.target.value as SortKey)}
                     title="Sort clips"
-                    className="rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 outline-none transition hover:border-white/25 focus:border-cyan-300/50"
+                    className="rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none transition hover:border-edge-strong focus:border-edge-strong"
                   >
-                    <option value="newest" className="bg-[#0a0d1a]">NEWEST</option>
-                    <option value="oldest" className="bg-[#0a0d1a]">OLDEST</option>
-                    <option value="largest" className="bg-[#0a0d1a]">LARGEST</option>
-                    <option value="smallest" className="bg-[#0a0d1a]">SMALLEST</option>
-                    <option value="longest" className="bg-[#0a0d1a]">LONGEST</option>
-                    <option value="shortest" className="bg-[#0a0d1a]">SHORTEST</option>
+                    <option value="newest" className="bg-inset">NEWEST</option>
+                    <option value="oldest" className="bg-inset">OLDEST</option>
+                    <option value="largest" className="bg-inset">LARGEST</option>
+                    <option value="smallest" className="bg-inset">SMALLEST</option>
+                    <option value="longest" className="bg-inset">LONGEST</option>
+                    <option value="shortest" className="bg-inset">SHORTEST</option>
                   </select>
                   <button
                     onClick={() => setAudioOnly((v) => !v)}
                     title="Only clips with audio"
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
+                      "rounded-md border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
                       audioOnly
-                        ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                        : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                        ? "border-edge-strong bg-active text-healthy"
+                        : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     ♪ AUDIO
@@ -1410,10 +1410,10 @@ export default function App() {
                     onClick={() => setFavOnly((v) => !v)}
                     title="Only your favourite clips"
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
+                      "rounded-md border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
                       favOnly
-                        ? "border-amber-300/60 bg-amber-400/15 text-amber-100"
-                        : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                        ? "border-edge-strong bg-active text-warning"
+                        : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     ★ FAVS
@@ -1425,10 +1425,10 @@ export default function App() {
                     }}
                     title="Multi-select mode: click cards to select, Ctrl/Shift for ranges"
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
+                      "rounded-md border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
                       selectMode || selectionCount(selection) > 0
-                        ? "border-cyan-300/60 bg-cyan-400/15 text-cyan-100"
-                        : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                        ? "border-edge-strong bg-active text-ink"
+                        : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     ☑ SELECT
@@ -1437,10 +1437,10 @@ export default function App() {
                     onClick={() => setCompact((v) => !v)}
                     title="Compact grid"
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
+                      "rounded-md border px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] transition",
                       compact
-                        ? "border-cyan-300/60 bg-cyan-400/15 text-cyan-100"
-                        : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                        ? "border-edge-strong bg-active text-ink"
+                        : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     ▦ COMPACT
@@ -1449,19 +1449,19 @@ export default function App() {
                     onClick={() => setConfirmClear(true)}
                     disabled={clips.length === 0}
                     title="Delete every clip"
-                    className="rounded-lg border border-rose-500/30 px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] text-rose-300/90 transition hover:border-rose-400/60 hover:bg-rose-500/10 disabled:opacity-35"
+                    className="rounded-md border border-edge-strong px-2.5 py-1.5 font-mono text-[11px] tracking-[0.12em] text-danger transition hover:border-edge-strong hover:bg-hover disabled:opacity-35"
                   >
                     ✕ CLEAR
                   </button>
                   <button
                     onClick={() => void refreshClips()}
-                    className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-cyan-300/40 hover:text-cyan-200"
+                    className="rounded-md border border-edge px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink"
                   >
                     RESCAN
                   </button>
                   <button
                     onClick={() => void clipflow.openOutputFolder()}
-                    className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-cyan-300/40 hover:text-cyan-200"
+                    className="rounded-md border border-edge px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink"
                   >
                     FOLDER
                   </button>
@@ -1469,22 +1469,22 @@ export default function App() {
               </div>
 
               {(selectMode || selectionCount(selection) > 0) && (
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-cyan-300/25 bg-cyan-400/[0.06] px-3 py-2">
-                  <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-cyan-200">
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-edge-strong bg-active px-3 py-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-ink">
                     {selectionCount(selection)} SELECTED
                   </span>
-                  <div className="h-4 w-px bg-white/10" />
+                  <div className="h-4 w-px bg-inset" />
                   <button
                     onClick={() => void setSelectedFavorite(true)}
                     title="Star all selected"
-                    className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-300 transition hover:border-amber-300/60 hover:text-amber-200"
+                    className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-ink transition hover:border-edge-strong hover:text-warning"
                   >
                     ★ FAV
                   </button>
                   <button
                     onClick={() => void setSelectedFavorite(false)}
                     title="Unstar all selected"
-                    className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-300 transition hover:border-white/30 hover:text-slate-100"
+                    className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-ink transition hover:border-edge-strong hover:text-ink"
                   >
                     ☆ UNFAV
                   </button>
@@ -1492,10 +1492,10 @@ export default function App() {
                     onClick={() => setTagAction(tagAction === "add" ? null : "add")}
                     title="Add a tag to every selected clip"
                     className={cn(
-                      "rounded-lg border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
+                      "rounded-md border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
                       tagAction === "add"
-                        ? "border-fuchsia-300/60 bg-fuchsia-500/15 text-fuchsia-100"
-                        : "border-white/10 text-slate-300 hover:border-fuchsia-300/50 hover:text-fuchsia-200",
+                        ? "border-edge-strong bg-active text-ink"
+                        : "border-edge text-ink hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     # +TAG
@@ -1504,10 +1504,10 @@ export default function App() {
                     onClick={() => setTagAction(tagAction === "remove" ? null : "remove")}
                     title="Remove a tag from every selected clip"
                     className={cn(
-                      "rounded-lg border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
+                      "rounded-md border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
                       tagAction === "remove"
-                        ? "border-fuchsia-300/60 bg-fuchsia-500/15 text-fuchsia-100"
-                        : "border-white/10 text-slate-300 hover:border-fuchsia-300/50 hover:text-fuchsia-200",
+                        ? "border-edge-strong bg-active text-ink"
+                        : "border-edge text-ink hover:border-edge-strong hover:text-ink",
                     )}
                   >
                     # −TAG
@@ -1515,7 +1515,7 @@ export default function App() {
                   <button
                     onClick={() => void copySelectedPaths()}
                     title="Copy every selected path as a file drop"
-                    className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-300 transition hover:border-cyan-300/50 hover:text-cyan-200"
+                    className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-ink transition hover:border-edge-strong hover:text-ink"
                   >
                     ⧉ PATHS
                   </button>
@@ -1523,25 +1523,25 @@ export default function App() {
                     onClick={selectAllVisible}
                     disabled={selectionCount(selection) >= filtered.length}
                     title="Select every visible clip"
-                    className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-300 transition hover:border-white/30 hover:text-slate-100 disabled:opacity-35"
+                    className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-ink transition hover:border-edge-strong hover:text-ink disabled:opacity-35"
                   >
                     ALL
                   </button>
                   {confirmDeleteSelection ? (
                     <span className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] tracking-[0.1em] text-rose-200">
+                      <span className="font-mono text-[10px] tracking-[0.1em] text-danger">
                         DELETE {selectionCount(selection)} CLIP
                         {selectionCount(selection) === 1 ? "" : "S"}?
                       </span>
                       <button
                         onClick={() => void deleteSelected()}
-                        className="rounded-lg border border-rose-400/70 bg-rose-500/20 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-rose-100 transition hover:bg-rose-500/30"
+                        className="rounded-md border border-edge-strong bg-active px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-danger transition hover:bg-hover"
                       >
                         CONFIRM
                       </button>
                       <button
                         onClick={() => setConfirmDeleteSelection(false)}
-                        className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-400 transition hover:text-slate-200"
+                        className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-secondary transition hover:text-ink"
                       >
                         CANCEL
                       </button>
@@ -1550,7 +1550,7 @@ export default function App() {
                     <button
                       onClick={() => setConfirmDeleteSelection(true)}
                       title="Delete every selected clip"
-                      className="rounded-lg border border-rose-500/30 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-rose-300 transition hover:border-rose-400/60 hover:bg-rose-500/10"
+                      className="rounded-md border border-edge-strong px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-danger transition hover:border-edge-strong hover:bg-hover"
                     >
                       ✕ DELETE
                     </button>
@@ -1569,11 +1569,11 @@ export default function App() {
                         value={tagInput}
                         onChange={(e) => setTagInput(e.target.value)}
                         placeholder={tagAction === "add" ? "tag to add…" : "tag to remove…"}
-                        className="w-36 rounded-lg border border-white/15 bg-black/60 px-2 py-1 font-mono text-[11px] text-slate-200 outline-none transition placeholder:text-slate-600 focus:border-cyan-300/50"
+                        className="w-36 rounded-md border border-edge bg-inset px-2 py-1 font-mono text-[11px] text-ink outline-none transition placeholder:text-secondary focus:border-edge-strong"
                       />
                       <button
                         type="submit"
-                        className="rounded-lg border border-fuchsia-300/40 bg-fuchsia-500/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-fuchsia-200 transition hover:bg-fuchsia-500/20"
+                        className="rounded-md border border-edge-strong bg-active px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-ink transition hover:bg-hover"
                       >
                         OK
                       </button>
@@ -1582,7 +1582,7 @@ export default function App() {
                   <button
                     onClick={clearSelection}
                     title="Clear selection (Esc)"
-                    className="rounded-lg border border-white/10 px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-slate-400 transition hover:border-white/30 hover:text-slate-100"
+                    className="rounded-md border border-edge px-2 py-1 font-mono text-[10px] tracking-[0.1em] text-secondary transition hover:border-edge-strong hover:text-ink"
                   >
                     ✕
                   </button>
@@ -1591,7 +1591,7 @@ export default function App() {
 
               {allTags.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-[9px] tracking-[0.18em] text-slate-600">TAGS</span>
+                  <span className="font-mono text-[9px] tracking-[0.18em] text-secondary">TAGS</span>
                   {allTags.map((t) => (
                     <button
                       key={t}
@@ -1599,8 +1599,8 @@ export default function App() {
                       className={cn(
                         "rounded-full border px-2.5 py-0.5 font-mono text-[10px] tracking-[0.1em] transition",
                         tagFilter === t
-                          ? "border-fuchsia-300/70 bg-fuchsia-500/20 text-fuchsia-100"
-                          : "border-white/10 text-slate-400 hover:border-fuchsia-300/40 hover:text-fuchsia-200",
+                          ? "border-edge-strong bg-active text-ink"
+                          : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                       )}
                     >
                       #{t}
@@ -1609,7 +1609,7 @@ export default function App() {
                   {tagFilter && (
                     <button
                       onClick={() => setTagFilter(null)}
-                      className="rounded-full border border-white/10 px-2 py-0.5 font-mono text-[9px] text-slate-500 transition hover:text-slate-200"
+                      className="rounded-full border border-edge px-2 py-0.5 font-mono text-[9px] text-secondary transition hover:text-ink"
                     >
                       CLEAR
                     </button>
@@ -1645,19 +1645,19 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => setVisibleCount((c) => c + GALLERY_PAGE_SIZE)}
-                      className="rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-5 py-2.5 font-mono text-[11px] font-semibold tracking-[0.2em] text-cyan-100 transition hover:border-cyan-300/70 hover:bg-cyan-400/20 active:scale-[0.98]"
+                      className="rounded-md border border-edge-strong bg-active px-5 py-2.5 font-mono text-[11px] font-semibold tracking-[0.2em] text-ink transition hover:border-edge-strong hover:bg-hover active:scale-[0.98]"
                     >
                       LOAD MORE · +
                       {Math.min(GALLERY_PAGE_SIZE, filtered.length - visibleClips.length)}
                     </button>
                     <button
                       onClick={() => setVisibleCount(filtered.length)}
-                      className="rounded-xl border border-white/10 px-4 py-2.5 font-mono text-[11px] tracking-[0.2em] text-slate-400 transition hover:border-white/25 hover:text-slate-200"
+                      className="rounded-md border border-edge px-4 py-2.5 font-mono text-[11px] tracking-[0.2em] text-secondary transition hover:border-edge-strong hover:text-ink"
                     >
                       LOAD ALL ({filtered.length})
                     </button>
                   </div>
-                  <span className="font-mono text-[10px] tracking-[0.16em] text-slate-500">
+                  <span className="font-mono text-[10px] tracking-[0.16em] text-secondary">
                     SHOWING {visibleClips.length} OF {filtered.length} FILTERED CLIPS
                   </span>
                   </div>
@@ -1668,26 +1668,26 @@ export default function App() {
 
           {/* ----------------------------------------------------- side rail */}
           <aside className="space-y-4">
-            <section className="panel scanlines relative overflow-hidden rounded-2xl p-4">
+            <section className="panel relative overflow-hidden rounded-md p-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-mono text-[11px] tracking-[0.24em] text-cyan-300">
+                <h3 className="font-mono text-[11px] tracking-[0.24em] text-ink">
                   INSTANT REPLAY
                 </h3>
                 <div className="flex items-center gap-1.5 font-mono text-[9px] tracking-[0.1em]">
                   {flushStats ? (
                     <>
-                      <span className="rounded border border-lime-400/30 bg-lime-400/10 px-1.5 py-0.5 text-lime-200">
+                      <span className="rounded border border-edge-strong bg-active px-1.5 py-0.5 text-healthy">
                         LAST {flushStats.last.toFixed(1)} MS
                       </span>
-                      <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-slate-400">
+                      <span className="rounded border border-edge bg-inset px-1.5 py-0.5 text-secondary">
                         AVG {flushStats.avg.toFixed(1)} MS
                       </span>
-                      <span className="rounded border border-fuchsia-400/30 bg-fuchsia-500/10 px-1.5 py-0.5 text-fuchsia-200">
+                      <span className="rounded border border-edge-strong bg-active px-1.5 py-0.5 text-ink">
                         BEST {flushStats.best.toFixed(1)} MS
                       </span>
                     </>
                   ) : (
-                    <span className="text-slate-600">NO FLUSHES THIS SESSION</span>
+                    <span className="text-secondary">NO FLUSHES THIS SESSION</span>
                   )}
                 </div>
               </div>
@@ -1696,21 +1696,21 @@ export default function App() {
                 onClick={() => void handleSave()}
                 disabled={!armed || busy}
                 className={cn(
-                  "group mt-3 w-full rounded-xl border border-fuchsia-400/40 bg-gradient-to-br from-fuchsia-500/25 to-cyan-400/15 px-4 py-4 text-left transition",
+                  "group mt-3 w-full rounded-md border border-edge-strong bg-active px-4 py-4 text-left transition",
                   armed && !busy
-                    ? "hover:border-fuchsia-300/70 hover:from-fuchsia-500/35"
+                    ? "hover:border-edge-strong hover:bg-hover"
                     : "cursor-not-allowed opacity-45",
                 )}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-[13px] font-semibold tracking-[0.2em] text-fuchsia-100">
+                  <span className="font-mono text-[13px] font-semibold tracking-[0.2em] text-ink">
                     SAVE LAST {settings.bufferSeconds}s
                   </span>
-                  <kbd className="rounded border border-white/20 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-slate-200">
+                  <kbd className="rounded border border-edge bg-inset px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-ink">
                     {settings.hotkeySave}
                   </kbd>
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                <p className="mt-1.5 text-[11px] leading-relaxed text-secondary">
                   Flushes the GPU-encoded ring buffer straight to MP4 — target under 50 ms,
                   no re-encode, no stutter.
                 </p>
@@ -1722,7 +1722,7 @@ export default function App() {
                     key={s}
                     disabled={!armed || busy}
                     onClick={() => void handleSave(s)}
-                    className="rounded-lg border border-white/10 bg-black/30 px-2 py-2 font-mono text-[11px] text-slate-300 transition hover:border-cyan-300/40 hover:text-cyan-200 disabled:opacity-40"
+                    className="rounded-md border border-edge bg-inset px-2 py-2 font-mono text-[11px] text-ink transition hover:border-edge-strong hover:text-ink disabled:opacity-40"
                   >
                     LAST {s}s
                   </button>
@@ -1730,9 +1730,9 @@ export default function App() {
               </div>
 
               {sessionSaves > 0 && (
-                <div className="mt-2 flex items-center justify-between rounded-lg border border-white/5 bg-black/25 px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-slate-500">
-                  <span className="text-slate-400">THIS SESSION</span>
-                  <span className="text-lime-300">
+                <div className="mt-2 flex items-center justify-between rounded-md border border-edge bg-inset px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-secondary">
+                  <span className="text-secondary">THIS SESSION</span>
+                  <span className="text-healthy">
                     {sessionSaves} CLIP{sessionSaves === 1 ? "" : "S"} · {formatBytes(sessionBytes)}
                   </span>
                 </div>
@@ -1740,17 +1740,17 @@ export default function App() {
 
               <div
                 title={foreground ? `${foreground.exe} — ${foreground.title}` : "No game focused"}
-                className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-slate-500"
+                className="mt-2 flex items-center justify-between gap-2 rounded-md border border-edge bg-inset px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-secondary"
               >
-                <span className="shrink-0 text-slate-400">GAME</span>
-                <span className="min-w-0 flex-1 truncate text-right text-cyan-200">
+                <span className="shrink-0 text-secondary">GAME</span>
+                <span className="min-w-0 flex-1 truncate text-right text-ink">
                   {foreground ? foreground.exe : "—"}
                 </span>
-                <span className="shrink-0 text-slate-400">PROFILE</span>
+                <span className="shrink-0 text-secondary">PROFILE</span>
                 <span
                   className={cn(
                     "shrink-0",
-                    activeProfileId ? "text-lime-300" : "text-slate-300",
+                    activeProfileId ? "text-healthy" : "text-ink",
                   )}
                 >
                   {activeProfileId
@@ -1773,8 +1773,8 @@ export default function App() {
                       className={cn(
                         "rounded-md border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
                         activeProfileId === p.id
-                          ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                          : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                          ? "border-edge-strong bg-active text-healthy"
+                          : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                       )}
                     >
                       {p.name.toUpperCase()}
@@ -1790,10 +1790,10 @@ export default function App() {
                   key={t}
                   onClick={() => setTab(t)}
                   className={cn(
-                    "rounded-lg border px-1.5 py-2 font-mono text-[10px] tracking-[0.12em] transition",
+                    "rounded-md border px-1.5 py-2 font-mono text-[10px] tracking-[0.12em] transition",
                     tab === t
-                      ? "border-cyan-300/50 bg-cyan-400/15 text-cyan-100"
-                      : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                      ? "border-edge-strong bg-active text-ink"
+                      : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                   )}
                 >
                   {t === "pipeline" ? "PIPELINE" : t === "profiles" ? "PROFILES" : t === "stats" ? "STATS" : "SETTINGS"}
@@ -1847,7 +1847,7 @@ export default function App() {
           <div
             key={t.id}
             className={cn(
-              "animate-toast pointer-events-auto rounded-xl border px-3.5 py-2.5 backdrop-blur-lg",
+              "animate-toast pointer-events-auto rounded-md border px-3.5 py-2.5",
               TONE_STYLES[t.tone],
             )}
           >
@@ -1888,14 +1888,14 @@ export default function App() {
       {confirmClear && (
         <div className="fixed inset-0 z-[55] flex items-center justify-center p-4">
           <div
-            className="animate-fade absolute inset-0 bg-[#04050c]/80 backdrop-blur-sm"
+            className="animate-fade absolute inset-0 bg-ink/45"
             onClick={() => setConfirmClear(false)}
           />
-          <div className="animate-pop panel relative z-10 w-full max-w-sm rounded-2xl p-5">
-            <div className="font-mono text-[12px] font-semibold tracking-[0.2em] text-rose-300">
+          <div className="animate-pop panel relative z-10 w-full max-w-sm rounded-md p-5">
+            <div className="font-mono text-[12px] font-semibold tracking-[0.2em] text-danger">
               DELETE EVERYTHING?
             </div>
-            <p className="mt-2 text-[12px] leading-relaxed text-slate-400">
+            <p className="mt-2 text-[12px] leading-relaxed text-secondary">
               This permanently removes all {clips.length} clip
               {clips.length === 1 ? "" : "s"} from the ClipFlow folder. This cannot
               be undone.
@@ -1903,14 +1903,14 @@ export default function App() {
             <div className="mt-4 flex justify-end gap-2">
               <button
                 onClick={() => setConfirmClear(false)}
-                className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-white/30 hover:text-slate-100"
+                className="rounded-md border border-edge px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink"
               >
                 CANCEL
               </button>
               <button
                 onClick={() => void clearLibrary()}
                 disabled={busy}
-                className="rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-rose-100 transition hover:bg-rose-500/25 disabled:opacity-50"
+                className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-danger transition hover:bg-hover disabled:opacity-50"
               >
                 DELETE ALL
               </button>
@@ -1979,8 +1979,8 @@ function PipelinePanel({ stats }: { stats: EngineStats }) {
   ];
 
   return (
-    <section className="panel rounded-2xl p-4">
-      <h3 className="font-mono text-[11px] tracking-[0.24em] text-lime-300">
+    <section className="panel rounded-md p-4">
+      <h3 className="font-mono text-[11px] tracking-[0.24em] text-healthy">
         LIVE PIPELINE
       </h3>
       <ol className="mt-3 space-y-2.5">
@@ -1990,34 +1990,34 @@ function PipelinePanel({ stats }: { stats: EngineStats }) {
               <span
                 className={cn(
                   "mt-1 h-2 w-2 shrink-0 rounded-full transition",
-                  s.ok ? "bg-lime-400 shadow-[0_0_10px_#76ff9c]" : "bg-slate-700",
+                  s.ok ? "bg-healthy" : "bg-edge-strong",
                 )}
               />
               {i < stages.length - 1 && (
                 <span
                   className={cn(
                     "mt-1 w-px flex-1",
-                    s.ok ? "bg-lime-400/30" : "bg-slate-800",
+                    s.ok ? "bg-active" : "bg-edge-strong",
                   )}
                 />
               )}
             </div>
             <div className="min-w-0 pb-1.5">
-              <div className="text-[12px] font-medium text-slate-200">{s.name}</div>
-              <div className="truncate font-mono text-[10px] text-slate-500">{s.detail}</div>
+              <div className="text-[12px] font-medium text-ink">{s.name}</div>
+              <div className="truncate font-mono text-[10px] text-secondary">{s.detail}</div>
             </div>
           </li>
         ))}
       </ol>
 
       <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
-        <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-          <div className="tracking-[0.16em] text-slate-600">RING FRAMES</div>
-          <div className="mt-1 text-slate-200">{stats.ring_frames}</div>
+        <div className="rounded-md border border-edge bg-inset px-3 py-2">
+          <div className="tracking-[0.16em] text-secondary">RING FRAMES</div>
+          <div className="mt-1 text-ink">{stats.ring_frames}</div>
         </div>
-        <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-          <div className="tracking-[0.16em] text-slate-600">DEVICE RESETS</div>
-          <div className="mt-1 text-slate-200">{stats.device_resets}</div>
+        <div className="rounded-md border border-edge bg-inset px-3 py-2">
+          <div className="tracking-[0.16em] text-secondary">DEVICE RESETS</div>
+          <div className="mt-1 text-ink">{stats.device_resets}</div>
         </div>
       </div>
     </section>
@@ -2039,37 +2039,37 @@ function OnboardingOverlay({
       kbd: hotkeySave,
       title: "Save the last moments",
       body: "Flushes the GPU-encoded ring buffer to an MP4 in under 50 ms — mid-game, without alt-tabbing.",
-      tone: "border-cyan-300/40 text-cyan-200",
+      tone: "border-edge-strong text-ink",
     },
     {
       kbd: hotkeyToggle,
       title: "Arm / disarm the buffer",
       body: "Toggles the rolling history in RAM. Leave it armed while you play; it costs under 100 MB.",
-      tone: "border-lime-300/40 text-lime-200",
+      tone: "border-edge-strong text-healthy",
     },
     {
       kbd: "Videos\\ClipFlow",
       title: "Everything lands in one folder",
       body: "Clips, trims and snapshots are stored in %USERPROFILE%\\Videos\\ClipFlow. No cloud, no account.",
-      tone: "border-fuchsia-300/40 text-fuchsia-200",
+      tone: "border-edge-strong text-ink",
     },
   ];
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <div className="animate-fade absolute inset-0 bg-[#04050c]/92 backdrop-blur-xl" />
-      <div className="animate-pop panel noise relative z-10 w-full max-w-lg rounded-2xl p-6">
+      <div className="animate-fade absolute inset-0 bg-ink/45" />
+      <div className="animate-pop panel relative z-10 w-full max-w-lg rounded-md p-6">
         <div className="flex items-center gap-3">
-          <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-cyan-400 to-fuchsia-500 shadow-[0_0_24px_-4px_#5eeaff]">
-            <svg viewBox="0 0 24 24" className="h-5 w-5 text-black" fill="currentColor">
+          <div className="grid h-9 w-9 place-items-center rounded-md bg-active">
+            <svg viewBox="0 0 24 24" className="h-5 w-5 text-ink" fill="currentColor">
               <path d="M8 5v14l11-7z" />
             </svg>
           </div>
           <div>
-            <div className="font-mono text-sm font-semibold tracking-[0.24em] text-slate-100">
+            <div className="font-mono text-sm font-semibold tracking-[0.24em] text-ink">
               CLIPFLOW 1.1
             </div>
-            <div className="mt-0.5 font-mono text-[10px] tracking-[0.18em] text-slate-500">
+            <div className="mt-0.5 font-mono text-[10px] tracking-[0.18em] text-secondary">
               INSTANT REPLAY · THREE MOVES
             </div>
           </div>
@@ -2079,16 +2079,16 @@ function OnboardingOverlay({
           {steps.map((s, i) => (
             <div
               key={s.title}
-              className="flex items-start gap-3 rounded-xl border border-white/8 bg-black/30 p-3"
+              className="flex items-start gap-3 rounded-md border border-edge bg-inset p-3"
             >
-              <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-white/15 font-mono text-[10px] text-slate-400">
+              <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-edge font-mono text-[10px] text-secondary">
                 {i + 1}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-medium text-slate-100">{s.title}</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{s.body}</div>
+                <div className="text-[13px] font-medium text-ink">{s.title}</div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-secondary">{s.body}</div>
               </div>
-              <kbd className={cn("shrink-0 rounded border bg-black/50 px-2 py-1 font-mono text-[10px] tracking-[0.12em]", s.tone)}>
+              <kbd className={cn("shrink-0 rounded border bg-inset px-2 py-1 font-mono text-[10px] tracking-[0.12em]", s.tone)}>
                 {s.kbd}
               </kbd>
             </div>
@@ -2097,7 +2097,7 @@ function OnboardingOverlay({
 
         <button
           onClick={onDismiss}
-          className="mt-5 w-full rounded-xl border border-cyan-300/50 bg-cyan-400/15 py-2.5 font-mono text-[11px] font-semibold tracking-[0.2em] text-cyan-100 transition hover:bg-cyan-400/25"
+          className="mt-5 w-full rounded-md border border-edge-strong bg-active py-2.5 font-mono text-[11px] font-semibold tracking-[0.2em] text-ink transition hover:bg-hover"
         >
           GOT IT — START CLIPPING
         </button>

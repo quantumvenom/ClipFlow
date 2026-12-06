@@ -47,7 +47,11 @@ export interface EngineStats {
   dropped_frames: number;
   device_resets: number;
   audio_system: boolean;
+  /** Friendly names of active system playback endpoints, when reported. */
+  audioSources?: string[];
   audio_mic: boolean;
+  /** Friendly name of the currently open microphone endpoint, when live. */
+  audioMicSource?: string | null;
   audio_drift_ms: number;
   /** Why audio is missing (device in exclusive mode, AAC failure...), if any. */
   audio_error: string | null;
@@ -233,12 +237,4 @@ export const VENDOR_LABEL: Record<EncoderVendor, string> = {
   "intel-qsv": "Intel Quick Sync",
   "media-foundation-software": "MF Software",
   unavailable: "Unavailable",
-};
-
-export const VENDOR_ACCENT: Record<EncoderVendor, string> = {
-  nvenc: "#76ff9c",
-  "amd-amf": "#ff5f6d",
-  "intel-qsv": "#4fc3ff",
-  "media-foundation-software": "#ffc94f",
-  unavailable: "#8a8fa3",
 };

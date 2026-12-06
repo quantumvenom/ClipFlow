@@ -9,7 +9,8 @@ import type {
 } from "../lib/types";
 import { formatBytes } from "../lib/format";
 import { cn } from "../utils/cn";
-import { Row, Toggle } from "./ui";
+import { Glossary, Row, Toggle } from "./ui";
+import AudioCapture from "./AudioCapture";
 
 interface Props {
   settings: AppSettings;
@@ -87,13 +88,13 @@ function HotkeyRecorder({
       className={cn(
         "relative rounded-md border px-3 py-1.5 font-mono text-[12px] tracking-[0.14em] transition",
         recording
-          ? "animate-pulse border-lime-300/70 bg-lime-400/15 text-lime-100"
-          : "border-fuchsia-300/40 bg-fuchsia-500/10 text-fuchsia-100 hover:border-fuchsia-300/80 hover:bg-fuchsia-500/20",
+          ? "animate-pulse border-edge-strong bg-active text-healthy"
+          : "border-edge-strong bg-active text-ink hover:border-edge-strong hover:bg-hover",
       )}
     >
       {recording ? (
         <>
-          <span className="mr-1.5 inline-block h-1.5 w-1.5 animate-rec rounded-full bg-lime-300 align-middle" />
+          <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-healthy align-middle" />
           PRESS KEYS…
         </>
       ) : (
@@ -148,12 +149,12 @@ export default function SettingsPanel({
 
   return (
     <div className="space-y-4">
-      <section className="panel rounded-2xl p-4">
-        <h3 className="font-mono text-[11px] tracking-[0.24em] text-cyan-300">
+      <section className="panel rounded-md p-4">
+        <h3 className="font-serif text-xl text-ink">
           CAPTURE ENGINE
         </h3>
 
-        <Row label="Rolling buffer" hint="How much history lives in RAM at all times.">
+        <Row label={<Glossary term="Rolling Buffer">Keeps the most recent footage in memory until you save a clip.</Glossary>} hint="How much history lives in RAM at all times.">
           <div className="flex gap-1.5">
             {BUFFER_PRESETS.map((s) => (
               <button
@@ -162,8 +163,8 @@ export default function SettingsPanel({
                 className={cn(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   settings.bufferSeconds === s
-                    ? "border-cyan-300/60 bg-cyan-400/20 text-cyan-100"
-                    : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                    ? "border-edge-strong bg-active text-ink"
+                    : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                 )}
               >
                 {s >= 60 ? `${s / 60}m` : `${s}s`}
@@ -181,8 +182,8 @@ export default function SettingsPanel({
                 className={cn(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   settings.targetFps === f
-                    ? "border-lime-300/60 bg-lime-400/20 text-lime-100"
-                    : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                    ? "border-edge-strong bg-active text-healthy"
+                    : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                 )}
               >
                 {f}
@@ -192,7 +193,7 @@ export default function SettingsPanel({
         </Row>
 
         <Row
-          label="Video codec"
+          label={<Glossary term="H.264 / HEVC">H.264 plays on more devices. HEVC can use less space at similar quality.</Glossary>}
           hint="HEVC (H.265) roughly halves file size. Applies after APPLY & RESTART ENGINE."
         >
           <div className="flex gap-1.5">
@@ -203,8 +204,8 @@ export default function SettingsPanel({
                 className={cn(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   settings.codec === c
-                    ? "border-cyan-300/60 bg-cyan-400/20 text-cyan-100"
-                    : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                    ? "border-edge-strong bg-active text-ink"
+                    : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                 )}
               >
                 {c === "h264" ? "H.264" : "HEVC"}
@@ -214,7 +215,7 @@ export default function SettingsPanel({
         </Row>
 
         <Row
-          label={`Bitrate — ${(bitrate / 1000).toFixed(0)} Mb/s`}
+          label={<><Glossary term="Bitrate">Video data used per second. Higher values can retain more detail and use more space.</Glossary> · {(bitrate / 1000).toFixed(0)} Mb/s</>}
           hint={`Projected buffer ceiling ≈ ${formatBytes(projectedRam)} of RAM.`}
         >
           <input
@@ -234,10 +235,10 @@ export default function SettingsPanel({
           <select
             value={settings.monitorIndex}
             onChange={(e) => onChange({ monitorIndex: Number(e.target.value) })}
-            className="rounded-md border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-cyan-300/50"
+            className="rounded-md border border-edge bg-inset px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-edge-strong"
           >
             {monitors.map((m) => (
-              <option key={m.index} value={m.index} className="bg-[#0a0d1a]">
+              <option key={m.index} value={m.index} className="bg-inset">
                 {m.name} · {m.width}×{m.height}
                 {m.primary ? " (primary)" : ""}
               </option>
@@ -245,62 +246,26 @@ export default function SettingsPanel({
           </select>
         </Row>
 
-        <Row label="System audio (WASAPI loopback)" hint="Captured on the same QPC clock as video.">
-          <Toggle
-            on={settings.captureSystemAudio}
-            onClick={() => onChange({ captureSystemAudio: !settings.captureSystemAudio })}
-          />
-        </Row>
-
-        <Row label="Microphone" hint="Adds your voice to the mix.">
-          <Toggle
-            on={settings.captureMicrophone}
-            onClick={() => onChange({ captureMicrophone: !settings.captureMicrophone })}
-          />
-        </Row>
-
-        <Row label={`Game audio — ${settings.gameVolume}%`} hint="System/loopback volume in the mix. Applies live, no restart.">
-          <input
-            type="range"
-            className="cf-range w-48"
-            min={0}
-            max={100}
-            step={5}
-            value={settings.gameVolume}
-            onChange={(e) => onChange({ gameVolume: Number(e.target.value) })}
-          />
-        </Row>
-
-        <Row label={`Microphone — ${settings.micVolume}%`} hint="Your voice volume in the mix. Applies live, no restart.">
-          <input
-            type="range"
-            className="cf-range w-48"
-            min={0}
-            max={100}
-            step={5}
-            value={settings.micVolume}
-            onChange={(e) => onChange({ micVolume: Number(e.target.value) })}
-          />
-        </Row>
+        <AudioCapture settings={settings} stats={stats} onChange={onChange} />
 
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             onClick={onRestartEngine}
-            className="rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-400/20"
+            className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:bg-hover"
           >
             APPLY & RESTART ENGINE
           </button>
           <button
             onClick={onSimulateDeviceLoss}
-            className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-amber-100 transition hover:bg-amber-400/20"
+            className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-warning transition hover:bg-hover"
           >
             TEST DEVICE-LOSS RECOVERY
           </button>
         </div>
       </section>
 
-      <section className="panel rounded-2xl p-4">
-        <h3 className="font-mono text-[11px] tracking-[0.24em] text-lime-300">
+      <section className="panel rounded-md p-4">
+        <h3 className="font-serif text-xl text-ink">
           ADAPTIVE CAPTURE (ECO)
         </h3>
 
@@ -349,18 +314,18 @@ export default function SettingsPanel({
 
             {/* Live telemetry so the panel always shows what the machine is
                 actually doing (battery/AC + free RAM), even while ECO is off. */}
-            <div className="mt-2 rounded-xl border border-white/8 bg-black/30 px-3 py-2.5">
+            <div className="mt-2 rounded-md border border-edge bg-inset px-3 py-2.5">
               <div className="flex items-center justify-between font-mono text-[10px] tracking-[0.14em]">
-                <span className="text-slate-500">LIVE TELEMETRY</span>
+                <span className="text-secondary">LIVE TELEMETRY</span>
                 {power ? (
-                  <span className={cn("font-semibold", power.onBattery ? "text-amber-300" : "text-lime-300")}>
+                  <span className={cn("font-semibold", power.onBattery ? "text-warning" : "text-healthy")}>
                     {power.onBattery ? `🔋 BATTERY ${power.batteryPercent}%` : "🔌 AC POWER"}
                   </span>
                 ) : (
-                  <span className="animate-pulse text-slate-600">READING…</span>
+                  <span className="animate-pulse text-secondary">READING…</span>
                 )}
               </div>
-              <div className="mt-1.5 font-mono text-[11px] text-slate-300">
+              <div className="mt-1.5 font-mono text-[11px] text-ink">
                 {power
                   ? `${formatBytes(power.availableRamBytes)} free of ${formatBytes(power.totalRamBytes)}`
                   : "—"}
@@ -370,8 +335,8 @@ export default function SettingsPanel({
         )}
       </section>
 
-      <section className="panel rounded-2xl p-4">
-        <h3 className="font-mono text-[11px] tracking-[0.24em] text-fuchsia-300">
+      <section className="panel rounded-md p-4">
+        <h3 className="font-serif text-xl text-ink">
           WORKFLOW
         </h3>
 
@@ -447,7 +412,7 @@ export default function SettingsPanel({
           />
         </Row>
 
-        <Row label="Privacy mode" hint="Pauses capture whenever the desktop or ClipFlow is focused, so the buffer only ever holds gameplay. Works with the game in the foreground (elevated games included).">
+        <Row label={<Glossary term="Privacy Mode">Pauses capture when a game is out of focus.</Glossary>} hint="Pauses capture whenever the desktop or ClipFlow is focused, so the buffer only ever holds gameplay. Works with the game in the foreground (elevated games included).">
           <Toggle
             on={settings.privacyPauseWhenUnfocused}
             onClick={() => onChange({ privacyPauseWhenUnfocused: !settings.privacyPauseWhenUnfocused })}
@@ -470,8 +435,8 @@ export default function SettingsPanel({
                 className={cn(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   settings.autoCleanupDays === p.days
-                    ? "border-lime-300/60 bg-lime-400/20 text-lime-100"
-                    : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                    ? "border-edge-strong bg-active text-healthy"
+                    : "border-edge text-secondary hover:border-edge-strong hover:text-ink",
                 )}
               >
                 {p.label}
@@ -480,17 +445,17 @@ export default function SettingsPanel({
           </div>
         </Row>
 
-        <Row label="Output folder" hint={settings.outputDir}>
+        <Row label="Output folder" hint={settings.outputDir || "Windows default clips folder"}>
           <div className="flex gap-1.5">
             <button
               onClick={onOpenFolder}
-              className="rounded-lg border border-white/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-cyan-300/40 hover:text-cyan-200"
+              className="rounded-md border border-edge px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:border-edge-strong hover:text-ink"
             >
               OPEN
             </button>
             <button
               onClick={onChooseFolder}
-              className="rounded-lg border border-fuchsia-300/40 bg-fuchsia-500/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-fuchsia-100 transition hover:bg-fuchsia-500/20"
+              className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:bg-hover"
             >
               CHANGE
             </button>
@@ -500,20 +465,20 @@ export default function SettingsPanel({
         <Row label="Exit application" hint="Completely stops the GPU buffer and exits process.">
           <button
             onClick={() => void clipflow.quit()}
-            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-rose-200 transition hover:bg-rose-500/25"
+            className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-danger transition hover:bg-hover"
           >
             QUIT CLIPFLOW
           </button>
         </Row>
       </section>
 
-      <section className="panel rounded-2xl p-4">
-        <h3 className="font-mono text-[11px] tracking-[0.24em] text-fuchsia-300">
+      <section className="panel rounded-md p-4">
+        <h3 className="font-serif text-xl text-ink">
           ABOUT & UPDATES
         </h3>
 
         <Row label="Version" hint="Built on Rust + Tauri v2 — single portable binary.">
-          <span className="rounded-md border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[12px] tracking-[0.14em] text-slate-300">
+          <span className="rounded-md border border-edge bg-inset px-3 py-1.5 font-mono text-[12px] tracking-[0.14em] text-ink">
             v{version}
           </span>
         </Row>
@@ -521,15 +486,15 @@ export default function SettingsPanel({
         <Row label="Check for updates" hint="Fetches the newest GitHub release and installs it automatically — signed updates, still no background updater.">
           <button
             onClick={onCheckForUpdates}
-            className="rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-400/20"
+            className="rounded-md border border-edge-strong bg-active px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-ink transition hover:bg-hover"
           >
             CHECK UPDATE
           </button>
         </Row>
 
         {updateProgress && (
-          <div className="mt-3 space-y-1.5 rounded-lg border border-cyan-300/20 bg-cyan-400/5 px-3 py-2">
-            <div className="flex items-center justify-between font-mono text-[10px] tracking-[0.14em] text-cyan-200">
+          <div className="mt-3 space-y-1.5 rounded-md border border-edge-strong bg-active px-3 py-2">
+            <div className="flex items-center justify-between font-mono text-[10px] tracking-[0.14em] text-ink">
               <span>
                 {updateProgress.phase === "DOWNLOADING" ? "DOWNLOADING UPDATE" : updateProgress.phase}
               </span>
@@ -540,9 +505,9 @@ export default function SettingsPanel({
               )}
             </div>
             {updateProgress.total > 0 && (
-              <div className="h-1 overflow-hidden rounded-full bg-black/40">
+              <div className="h-1 overflow-hidden rounded-full bg-inset">
                 <div
-                  className="h-full bg-gradient-to-r from-cyan-400 to-fuchsia-500 transition-all duration-200"
+                  className="h-full bg-secondary transition-all duration-200"
                   style={{
                     width: `${Math.min(100, (updateProgress.downloaded / updateProgress.total) * 100)}%`,
                   }}
@@ -552,51 +517,51 @@ export default function SettingsPanel({
           </div>
         )}
 
-        <div className="mt-1 grid grid-cols-2 gap-2 font-mono text-[10px] text-slate-500">
-          <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-            <div className="tracking-[0.16em] text-slate-600">RUNTIME</div>
-            <div className="mt-1 text-slate-300">
+        <div className="mt-1 grid grid-cols-2 gap-2 font-mono text-[10px] text-secondary">
+          <div className="rounded-md border border-edge bg-inset px-3 py-2">
+            <div className="tracking-[0.16em] text-secondary">RUNTIME</div>
+            <div className="mt-1 text-ink">
               {native ? "Tauri v2 · Rust · WebView2" : "Browser preview"}
             </div>
           </div>
-          <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-            <div className="tracking-[0.16em] text-slate-600">PROCESS RSS</div>
-            <div className="mt-1 text-slate-300">{formatBytes(stats.process_rss_bytes)}</div>
+          <div className="rounded-md border border-edge bg-inset px-3 py-2">
+            <div className="tracking-[0.16em] text-secondary">PROCESS RSS</div>
+            <div className="mt-1 text-ink">{formatBytes(stats.process_rss_bytes)}</div>
           </div>
         </div>
       </section>
 
-      <section className="panel rounded-2xl p-4">
-        <h3 className="font-mono text-[11px] tracking-[0.24em] text-lime-300">
+      <section className="panel rounded-md p-4">
+        <h3 className="font-serif text-xl text-ink">
           PRIVACY & FOOTPRINT
         </h3>
-        <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-slate-400">
+        <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-secondary">
           <li className="flex gap-2">
-            <span className="text-lime-400">✓</span> No account, no login, no cloud upload.
+            <span className="text-healthy">✓</span> No account, no login, no cloud upload.
           </li>
           <li className="flex gap-2">
-            <span className="text-lime-400">✓</span> Zero telemetry — the process never opens
+            <span className="text-healthy">✓</span> Zero telemetry — the process never opens
             an outbound socket.
           </li>
           <li className="flex gap-2">
-            <span className="text-lime-400">✓</span> No background updater service or
+            <span className="text-healthy">✓</span> No background updater service or
             scheduled task.
           </li>
           <li className="flex gap-2">
-            <span className="text-lime-400">✓</span> Single portable executable; settings live
+            <span className="text-healthy">✓</span> Single portable executable; settings live
             in one JSON file.
           </li>
         </ul>
-        <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] text-slate-500">
-          <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-            <div className="tracking-[0.16em] text-slate-600">RUNTIME</div>
-            <div className="mt-1 text-slate-300">
+        <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] text-secondary">
+          <div className="rounded-md border border-edge bg-inset px-3 py-2">
+            <div className="tracking-[0.16em] text-secondary">RUNTIME</div>
+            <div className="mt-1 text-ink">
               {native ? "Tauri v2 · Rust · WebView2" : "Browser preview"}
             </div>
           </div>
-          <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-            <div className="tracking-[0.16em] text-slate-600">PROCESS RSS</div>
-            <div className="mt-1 text-slate-300">{formatBytes(stats.process_rss_bytes)}</div>
+          <div className="rounded-md border border-edge bg-inset px-3 py-2">
+            <div className="tracking-[0.16em] text-secondary">PROCESS RSS</div>
+            <div className="mt-1 text-ink">{formatBytes(stats.process_rss_bytes)}</div>
           </div>
         </div>
       </section>

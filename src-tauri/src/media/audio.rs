@@ -1,25 +1,13 @@
-//! WASAPI loopback + microphone capture, mixed and AAC-encoded into the same
-//! rolling ring buffer that holds the video packets.
-//!
-//! Drift avoidance
-//! ---------------
-//! WASAPI hands every packet a QPC timestamp taken by the audio engine itself.
-//! We convert that stamp with exactly the same [`QpcClock`] epoch the capture
-//! thread uses for video, so A/V share one monotonic timeline. No resampling
-//! guesswork, no "add 40 ms and hope" - the muxer just writes the stamps.
-//!
-//! The mic is mixed into the loopback stream in the float domain with a -3 dB
-//! pad on both sources to avoid inter-sample clipping. The mix balance is
-//! user-controlled: `game_gain`/`mic_gain` carry the permille volumes (0-1000)
-//! set in Settings, read fresh on every loop so changes apply live without an
-//! engine restart.
+//! WASAPI capture and AAC encoding on the recorder timeline.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::recorder::{EncodedPacket, RecorderError, RollingRingBuffer, TrackKind, HNS_PER_SECOND};
+use super::recorder::{
+    CaptureClock, EncodedPacket, RecorderError, RollingRingBuffer, TrackKind, HNS_PER_SECOND,
+};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: u32 = 2;
@@ -34,7 +22,7 @@ impl AudioCapture {
     /// `status` is the engine's shared audio-error slot: the thread writes the
     /// reason it cannot capture (endpoint busy, AAC missing...) so the UI can
     /// show *why* clips come out without audio instead of guessing.
-    pub fn start(
+    pub(super) fn start(
         system: bool,
         mic: bool,
         game_gain: Arc<AtomicU32>,
@@ -42,6 +30,9 @@ impl AudioCapture {
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
         status: Arc<Mutex<Option<String>>>,
+        sources: Arc<Mutex<Vec<String>>>,
+        mic_source: Arc<Mutex<Option<String>>>,
+        clock: CaptureClock,
     ) -> Result<Self, RecorderError> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -56,7 +47,19 @@ impl AudioCapture {
             let h = std::thread::Builder::new()
                 .name("clipflow-audio".into())
                 .spawn(move || {
-                    imp::run(system, mic, gg_c, mg_c, stop_c, ring_c, gen_c, status_c);
+                    imp::run(
+                        system,
+                        mic,
+                        gg_c,
+                        mg_c,
+                        stop_c,
+                        ring_c,
+                        gen_c,
+                        status_c,
+                        sources,
+                        mic_source,
+                        clock,
+                    );
                 })
                 .map_err(|e| RecorderError::Other(format!("audio thread: {e}")))?;
             handles.push(h);
@@ -77,153 +80,319 @@ impl AudioCapture {
 // Windows implementation
 // ---------------------------------------------------------------------------
 
+fn timestamp_frame(qpc_hns: i64, origin_hns: i64) -> i64 {
+    ((qpc_hns - origin_hns) as i128 * SAMPLE_RATE as i128).div_euclid(HNS_PER_SECOND as i128) as i64
+}
+
+fn channel_weights(channels: usize, mask: u32) -> Vec<[f32; 2]> {
+    match channels {
+        1 => return vec![[1.0, 1.0]],
+        2 if mask == 0 || mask == 3 => return vec![[1.0, 0.0], [0.0, 1.0]],
+        _ => {}
+    }
+    let mask = if mask.count_ones() as usize == channels {
+        mask
+    } else {
+        match channels {
+            4 => 0x33,
+            6 => 0x3f,
+            8 => 0x63f,
+            n => 1u32.checked_shl(n as u32).unwrap_or(0).wrapping_sub(1),
+        }
+    };
+    let mut weights: Vec<_> = (0..32)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| match bit {
+            0 => [1.0, 0.0],
+            1 => [0.0, 1.0],
+            4 | 6 | 9 | 12 | 15 => [0.707, 0.0],
+            5 | 7 | 10 | 14 | 17 => [0.0, 0.707],
+            2 => [0.707, 0.707],
+            _ => [0.5, 0.5],
+        })
+        .collect();
+    weights.resize(channels, [0.5, 0.5]);
+    weights
+}
+
+fn protect_peak(pair: [f32; 2]) -> [f32; 2] {
+    let peak = pair[0].abs().max(pair[1].abs()).max(1.0);
+    [pair[0] / peak, pair[1] / peak]
+}
+
+struct Resampler {
+    rate: i64,
+    previous: Option<(u64, [f32; 2])>,
+    phase: i64,
+    next: i64,
+    emitted_until: Option<i64>,
+}
+
+impl Resampler {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate: rate as i64,
+            previous: None,
+            phase: 0,
+            next: 0,
+            emitted_until: None,
+        }
+    }
+
+    fn push(
+        &mut self,
+        position: u64,
+        start: i64,
+        frames: &[[f32; 2]],
+        mut sink: impl FnMut(i64, [f32; 2]),
+    ) {
+        let timeline_gap = (self.next - start).abs() > SAMPLE_RATE as i64 / 500;
+        if self.previous.map_or(true, |(last, _)| last + 1 != position) || timeline_gap {
+            self.previous = None;
+            self.phase = 0;
+            self.next = start;
+        }
+        let output_rate = SAMPLE_RATE as i64;
+        for (offset, &frame) in frames.iter().enumerate() {
+            if let Some((_, previous)) = self.previous {
+                while self.phase <= output_rate {
+                    let t = self.phase as f32 / output_rate as f32;
+                    if self.emitted_until.map_or(true, |until| self.next >= until) {
+                        sink(
+                            self.next,
+                            [
+                                previous[0] + (frame[0] - previous[0]) * t,
+                                previous[1] + (frame[1] - previous[1]) * t,
+                            ],
+                        );
+                        self.emitted_until = Some(self.next + 1);
+                    }
+                    self.next += 1;
+                    self.phase += self.rate;
+                }
+                self.phase -= output_rate;
+            } else {
+                if self.emitted_until.map_or(true, |until| self.next >= until) {
+                    sink(self.next, frame);
+                    self.emitted_until = Some(self.next + 1);
+                }
+                self.next += 1;
+                self.phase = self.rate;
+            }
+            self.previous = Some((position + offset as u64, frame));
+        }
+    }
+}
+
 #[cfg(all(windows, not(feature = "headless-sim")))]
 mod imp {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_MULTITHREADED,
     };
-    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows::Win32::System::Com::{StructuredStorage::PropVariantToStringAlloc, STGM_READ};
 
-    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
+    const PCM: windows::core::GUID =
+        windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const FLOAT: windows::core::GUID =
         windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
     struct Endpoint {
         client: IAudioClient,
         capture: IAudioCaptureClient,
-        channels: u32,
-        _rate: u32,
+        name: String,
+        loopback: bool,
+        weights: Vec<[f32; 2]>,
         float: bool,
-        bits: u32,
+        bits: u16,
+        resampler: Resampler,
     }
 
-    unsafe fn open_endpoint(loopback: bool) -> windows::core::Result<Endpoint> {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(
-            if loopback { eRender } else { eCapture },
-            eConsole,
-        )?;
+    impl Drop for Endpoint {
+        fn drop(&mut self) {
+            let _ = unsafe { self.client.Stop() };
+        }
+    }
+
+    unsafe fn take_string(value: windows::core::PWSTR) -> String {
+        let result = value.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(value.0.cast()));
+        result
+    }
+
+    unsafe fn open_endpoint(
+        device: &IMMDevice,
+        id: &str,
+        loopback: bool,
+    ) -> windows::core::Result<Endpoint> {
+        let name = device
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+            .and_then(|value| PropVariantToStringAlloc(&value))
+            .map(|value| take_string(value))
+            .unwrap_or_else(|_| id.to_owned());
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let mix = client.GetMixFormat()?;
-        let wf = &*mix;
-
-        let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
-        if loopback {
-            // Loopback streams cannot be event driven on all drivers; poll them.
-            flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
-        }
-
-        client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            flags,
-            20_0000, // 20 ms buffer in 100 ns units
-            0,
-            mix,
-            None,
-        )?;
-
-        let capture: IAudioCaptureClient = client.GetService()?;
-        let channels = wf.nChannels as u32;
-        let rate = wf.nSamplesPerSec;
-        let bits = wf.wBitsPerSample as u32;
-
-        // Determine sample encoding (mix format is virtually always 32-bit float).
-        let float = if wf.wFormatTag == 0xFFFE {
-            let ext = mix as *const WAVEFORMATEXTENSIBLE;
-            let subformat = unsafe { std::ptr::addr_of!((*ext).SubFormat).read_unaligned() };
-            subformat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+        let wf = mix.read_unaligned();
+        let (mask, float, supported_format) = if wf.wFormatTag == 0xfffe && wf.cbSize >= 22 {
+            let ext = mix.cast::<WAVEFORMATEXTENSIBLE>();
+            let subformat = std::ptr::addr_of!((*ext).SubFormat).read_unaligned();
+            let is_float = subformat == FLOAT;
+            let is_pcm = subformat == PCM;
+            (
+                std::ptr::addr_of!((*ext).dwChannelMask).read_unaligned(),
+                is_float,
+                (is_float && wf.wBitsPerSample == 32)
+                    || (is_pcm && matches!(wf.wBitsPerSample, 8 | 16 | 24 | 32)),
+            )
         } else {
-            wf.wFormatTag == 3
+            let is_float = wf.wFormatTag == 3;
+            let is_pcm = wf.wFormatTag == 1;
+            (
+                0,
+                is_float,
+                (is_float && wf.wBitsPerSample == 32)
+                    || (is_pcm && matches!(wf.wBitsPerSample, 8 | 16 | 24 | 32)),
+            )
         };
-
+        if !supported_format || wf.nChannels == 0 || wf.nSamplesPerSec == 0 {
+            CoTaskMemFree(Some(mix.cast()));
+            return Err(windows::core::Error::from(AUDCLNT_E_UNSUPPORTED_FORMAT));
+        }
+        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            | if loopback {
+                AUDCLNT_STREAMFLAGS_LOOPBACK
+            } else {
+                0
+            };
+        let initialized = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, mix, None);
+        CoTaskMemFree(Some(mix.cast()));
+        initialized?;
+        let capture = client.GetService()?;
         client.Start()?;
-        CoTaskMemFree(Some(mix as *const std::ffi::c_void));
-
         Ok(Endpoint {
             client,
             capture,
-            channels,
-            _rate: rate,
+            loopback,
             float,
-            bits,
+            name,
+            weights: channel_weights(wf.nChannels as usize, mask),
+            bits: wf.wBitsPerSample,
+            resampler: Resampler::new(wf.nSamplesPerSec),
         })
     }
 
-    unsafe fn drain_endpoint(ep: &Endpoint, out: &mut Vec<f32>, qpc_first: &mut Option<i64>) {
-        loop {
-            let packet = match ep.capture.GetNextPacketSize() {
-                Ok(p) => p,
-                Err(_) => return,
-            };
-            if packet == 0 {
-                return;
-            }
-            let mut data: *mut u8 = std::ptr::null_mut();
-            let mut frames = 0u32;
-            let mut flags = 0u32;
-            let mut dev_pos = 0u64;
-            let mut qpc = 0u64;
-            if ep
-                .capture
-                .GetBuffer(
+    impl Endpoint {
+        unsafe fn drain(
+            &mut self,
+            origin: i64,
+            gain: f32,
+            mut sink: impl FnMut(i64, [f32; 2]),
+        ) -> windows::core::Result<()> {
+            while self.capture.GetNextPacketSize()? != 0 {
+                let mut data = std::ptr::null_mut();
+                let (mut frames, mut flags, mut position, mut qpc) = (0, 0, 0, 0);
+                self.capture.GetBuffer(
                     &mut data,
                     &mut frames,
                     &mut flags,
-                    Some(&mut dev_pos),
+                    Some(&mut position),
                     Some(&mut qpc),
-                )
-                .is_err()
-            {
-                return;
+                )?;
+                if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
+                    let silent = data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                    let channels = self.weights.len();
+                    let bytes = self.bits as usize / 8;
+                    let stereo: Vec<_> = (0..frames as usize)
+                        .map(|frame| {
+                            let mut pair = [0.0; 2];
+                            if !silent {
+                                for (ch, weight) in self.weights.iter().enumerate() {
+                                    let sample = data.add((frame * channels + ch) * bytes);
+                                    let value = match (self.float, self.bits) {
+                                        (true, 32) => sample.cast::<f32>().read_unaligned(),
+                                        (false, 8) => (*sample as f32 - 128.0) / 128.0,
+                                        (false, 16) => {
+                                            sample.cast::<i16>().read_unaligned() as f32 / 32768.0
+                                        }
+                                        (false, 24) => {
+                                            i32::from_le_bytes([
+                                                0,
+                                                *sample,
+                                                *sample.add(1),
+                                                *sample.add(2),
+                                            ]) as f32
+                                                / 2147483648.0
+                                        }
+                                        (false, 32) => {
+                                            sample.cast::<i32>().read_unaligned() as f32
+                                                / 2147483648.0
+                                        }
+                                        _ => 0.0,
+                                    };
+                                    if value.is_finite() {
+                                        pair[0] += value * weight[0];
+                                        pair[1] += value * weight[1];
+                                    }
+                                }
+                            }
+                            [pair[0] * gain, pair[1] * gain]
+                        })
+                        .collect();
+                    self.resampler.push(
+                        position,
+                        timestamp_frame(qpc as i64, origin),
+                        &stereo,
+                        &mut sink,
+                    );
+                }
+                self.capture.ReleaseBuffer(frames)?;
             }
-            if qpc_first.is_none() && qpc != 0 {
-                *qpc_first = Some(qpc as i64);
-            }
-
-            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
-            let n = frames as usize * ep.channels as usize;
-            if silent || data.is_null() {
-                out.extend(std::iter::repeat(0.0).take(frames as usize * CHANNELS as usize));
-            } else if ep.float {
-                let src = std::slice::from_raw_parts(data as *const f32, n);
-                downmix(src, ep.channels, out);
-            } else if ep.bits == 16 {
-                let src = std::slice::from_raw_parts(data as *const i16, n);
-                let tmp: Vec<f32> = src.iter().map(|s| *s as f32 / 32768.0).collect();
-                downmix(&tmp, ep.channels, out);
-            } else {
-                out.extend(std::iter::repeat(0.0).take(frames as usize * CHANNELS as usize));
-            }
-            let _ = ep.capture.ReleaseBuffer(frames);
+            Ok(())
         }
     }
 
-    /// Any channel layout ➜ interleaved stereo.
-    fn downmix(src: &[f32], channels: u32, out: &mut Vec<f32>) {
-        match channels {
-            1 => {
-                for s in src {
-                    out.push(*s);
-                    out.push(*s);
-                }
+    unsafe fn reconcile(
+        endpoints: &mut BTreeMap<String, Endpoint>,
+        system: bool,
+        mic: bool,
+    ) -> windows::core::Result<Option<String>> {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let mut devices = Vec::new();
+        let mut error = None;
+        if system {
+            let collection = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            for i in 0..collection.GetCount()? {
+                devices.push((collection.Item(i)?, true));
             }
-            2 => out.extend_from_slice(src),
-            n => {
-                let n = n as usize;
-                for frame in src.chunks_exact(n) {
-                    // L = FL + 0.707*C + 0.707*SL, R = FR + 0.707*C + 0.707*SR
-                    let c = frame.get(2).copied().unwrap_or(0.0) * 0.707;
-                    let l = frame[0] + c + frame.get(4).copied().unwrap_or(0.0) * 0.707;
-                    let r = frame[1] + c + frame.get(5).copied().unwrap_or(0.0) * 0.707;
-                    out.push(l.clamp(-1.0, 1.0));
-                    out.push(r.clamp(-1.0, 1.0));
+        }
+        if mic {
+            match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                Ok(device) => devices.push((device, false)),
+                Err(e) => error = Some(format!("Default microphone: {e}")),
+            }
+        }
+        let mut active = BTreeSet::new();
+        for (device, loopback) in devices {
+            let id = take_string(device.GetId()?);
+            if active.insert(id.clone()) && !endpoints.contains_key(&id) {
+                match open_endpoint(&device, &id, loopback) {
+                    Ok(ep) => {
+                        endpoints.insert(id, ep);
+                    }
+                    Err(e) => error = Some(format!("Audio endpoint {id}: {e}")),
                 }
             }
         }
+        endpoints.retain(|id, _| active.contains(id));
+        Ok(error)
     }
 
     /// Media Foundation AAC encoder MFT wrapper (PCM16 stereo 48 k ➜ AAC-LC).
@@ -283,8 +452,8 @@ mod imp {
             buffer.Unlock()?;
             buffer.SetCurrentLength(bytes as u32)?;
 
-            let duration = (pcm.len() as i64 / CHANNELS as i64) * HNS_PER_SECOND
-                / SAMPLE_RATE as i64;
+            let duration =
+                (pcm.len() as i64 / CHANNELS as i64) * HNS_PER_SECOND / SAMPLE_RATE as i64;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts_hns)?;
@@ -305,12 +474,16 @@ mod imp {
                     pEvents: std::mem::ManuallyDrop::new(None),
                 }];
 
-                match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                let output = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+                drop(std::mem::ManuallyDrop::take(&mut out[0].pEvents));
+                match result {
                     Ok(()) => {}
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
                     Err(e) => return Err(e),
                 }
 
+                let out_sample = output.unwrap_or(out_sample);
                 let t = out_sample.GetSampleTime().unwrap_or(pts_hns);
                 let d = out_sample.GetSampleDuration().unwrap_or(duration);
                 let contiguous = out_sample.ConvertToContiguousBuffer()?;
@@ -322,30 +495,6 @@ mod imp {
                 if !payload.is_empty() {
                     sink(payload, t, d);
                 }
-                let _ = std::mem::ManuallyDrop::take(&mut out[0].pSample);
-            }
-        }
-    }
-
-    /// Opens an endpoint, reporting the failure reason into `status`. Returns
-    /// `Ok(Some(ep))` on success, `Ok(None)` when the feature is disabled, and
-    /// `Err` when the endpoint could not be opened (the shared `status` slot
-    /// already carries the human-readable reason).
-    unsafe fn open_reported(
-        loopback: bool,
-        status: &Mutex<Option<String>>,
-    ) -> Result<Option<Endpoint>, ()> {
-        match open_endpoint(loopback) {
-            Ok(ep) => Ok(Some(ep)),
-            Err(e) => {
-                let msg = if loopback {
-                    format!("system audio loopback unavailable: {e}")
-                } else {
-                    format!("microphone unavailable: {e}")
-                };
-                *status.lock() = Some(msg.clone());
-                log::warn!("[clipflow::audio] {msg}");
-                Err(())
             }
         }
     }
@@ -359,181 +508,153 @@ mod imp {
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
         status: Arc<Mutex<Option<String>>>,
+        sources: Arc<Mutex<Vec<String>>>,
+        mic_source: Arc<Mutex<Option<String>>>,
+        clock: CaptureClock,
     ) {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-                *status.lock() = Some("Media Foundation failed to start".into());
+            if let Err(e) = CoInitializeEx(None, COINIT_MULTITHREADED).ok() {
+                *status.lock() = Some(format!("Audio COM initialization: {e}"));
+                return;
+            }
+            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
+                *status.lock() = Some(format!("Audio Media Foundation startup: {e}"));
                 CoUninitialize();
                 return;
             }
-
-            // Loopback + the AAC encoder are both *retried* forever: a game
-            // holding the render device in exclusive mode makes the very first
-            // `Initialize` fail with AUDCLNT_E_DEVICE_IN_USE (0x8889000A), and
-            // the AAC MFT can briefly be contended on system wake. ClipFlow
-            // must keep the buffer armed with video while audio sorts itself
-            // out, then join seamlessly — never silently produce audio-less
-            // clips for the whole session.
-            let mut loopback: Option<Endpoint> = None;
-            let mut microphone: Option<Endpoint> = None;
-            let mut encoder: Option<AacEncoder> = None;
-            let mut last_attempt = std::time::Instant::now();
-
-            let mut freq = 0i64;
-            let _ = QueryPerformanceFrequency(&mut freq);
-            let mut origin = 0i64;
-            let _ = QueryPerformanceCounter(&mut origin);
-            let freq = if freq == 0 { HNS_PER_SECOND } else { freq };
-
-            // AAC-LC frames are 1024 samples; feed the MFT in exact multiples.
-            const FRAME_SAMPLES: usize = 1024 * CHANNELS as usize;
-            let mut pending: Vec<f32> = Vec::with_capacity(FRAME_SAMPLES * 8);
-            let mut mic_pending: Vec<f32> = Vec::with_capacity(FRAME_SAMPLES * 8);
-            let mut pcm = Vec::<i16>::with_capacity(FRAME_SAMPLES);
-            let mut samples_written: i64 = 0;
-            let mut qpc_first: Option<i64> = None;
+            let mut endpoints = BTreeMap::new();
+            let mut encoder = None;
+            let mut next_attempt = Instant::now();
+            let mut pending = BTreeMap::<i64, [f32; 2]>::new();
+            let mut cursor = None;
+            let origin = clock.origin_hns();
+            let mut gen = generation.load(Ordering::Acquire);
 
             while !stop.load(Ordering::Acquire) {
-                // (Re)open endpoints every second until the device is free.
-                if last_attempt.elapsed() >= std::time::Duration::from_secs(1) {
-                    last_attempt = std::time::Instant::now();
-                    if system && loopback.is_none() {
-                        match open_reported(true, &status) {
-                            Ok(Some(ep)) => loopback = Some(ep),
-                            Ok(None) => {}
-                            Err(()) => {}
-                        }
-                    }
-                    if mic && microphone.is_none() {
-                        match open_reported(false, &status) {
-                            Ok(Some(ep)) => microphone = Some(ep),
-                            Ok(None) => {}
-                            Err(()) => {}
-                        }
-                    }
-                    if encoder.is_none() && (loopback.is_some() || microphone.is_some()) {
+                let new_gen = generation.load(Ordering::Acquire);
+                if gen != new_gen {
+                    gen = new_gen;
+                    encoder = None;
+                    cursor = None;
+                    pending.clear();
+                    next_attempt = Instant::now();
+                }
+                if Instant::now() >= next_attempt {
+                    next_attempt = Instant::now() + Duration::from_secs(1);
+                    let mut error = reconcile(&mut endpoints, system, mic)
+                        .unwrap_or_else(|e| Some(format!("Audio endpoint enumeration: {e}")));
+                    if encoder.is_none() && !endpoints.is_empty() {
                         match AacEncoder::new() {
-                            Ok(e) => {
-                                encoder = Some(e);
-                                *status.lock() = None;
-                            }
-                            Err(e) => {
-                                *status.lock() =
-                                    Some(format!("AAC encoder unavailable: {e}"));
-                                log::warn!("[clipflow::audio] AAC MFT: {e}");
-                            }
+                            Ok(enc) => encoder = Some(enc),
+                            Err(e) => error = Some(format!("AAC encoder unavailable: {e}")),
                         }
                     }
+                    *status.lock() = error;
                 }
 
-                if loopback.is_none() && microphone.is_none() {
-                    // Nothing captured yet (device busy). Keep the thread alive
-                    // and keep retrying; the video side is unaffected.
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                    continue;
+                let latest = timestamp_frame(clock.now_hns(), 0);
+                // Wait 100 ms for endpoints to deliver data before committing silence.
+                let ready = latest - SAMPLE_RATE as i64 / 10;
+                if cursor.is_some_and(|start| start < latest - SAMPLE_RATE as i64) {
+                    cursor = None;
+                    pending.clear();
+                    encoder = None;
                 }
-
-                let loopback_before = pending.len();
-                if let Some(ep) = loopback.as_ref() {
-                    drain_endpoint(ep, &mut pending, &mut qpc_first);
-                }
-                let mic_before = mic_pending.len();
-                if let Some(ep) = microphone.as_ref() {
-                    drain_endpoint(ep, &mut mic_pending, &mut qpc_first);
-                }
-
-                // Apply the mix balance to the samples captured *this* loop
-                // only, so gains change live without ever scaling an
-                // already-captured batch twice (and without leaving the tail
-                // of a batch ungained). At 100 % the loops are no-ops and the
-                // output is byte-identical to the original fixed mix.
-                let gg = game_gain.load(Ordering::Acquire) as f32 * 0.001;
-                let mg = mic_gain.load(Ordering::Acquire) as f32 * 0.001;
-                if gg != 1.0 && pending.len() > loopback_before {
-                    for s in pending.iter_mut().skip(loopback_before) {
-                        *s = (*s * gg).clamp(-1.0, 1.0);
-                    }
-                }
-                if mg != 1.0 && mic_pending.len() > mic_before {
-                    for s in mic_pending.iter_mut().skip(mic_before) {
-                        *s = (*s * mg).clamp(-1.0, 1.0);
-                    }
-                }
-
-                // Mix the mic in, sample-aligned, -3 dB per source — the same
-                // pad as the original fixed mix; user volumes already rode on
-                // top of the samples above.
-                if !mic_pending.is_empty() {
-                    if loopback.is_none() {
-                        pending.append(&mut mic_pending);
-                    } else {
-                        let n = pending.len().min(mic_pending.len());
-                        for i in 0..n {
-                            pending[i] = (pending[i] * 0.707 + mic_pending[i] * 0.707)
-                                .clamp(-1.0, 1.0);
+                let min_frame = cursor.unwrap_or((latest - SAMPLE_RATE as i64 / 5).max(0));
+                let game = game_gain.load(Ordering::Acquire) as f32 * 0.001;
+                let mic_gain = mic_gain.load(Ordering::Acquire) as f32 * 0.001;
+                endpoints.retain(|_, ep| {
+                    let gain = if ep.loopback { game } else { mic_gain };
+                    let result = ep.drain(origin, gain, |index, pair| {
+                        if (min_frame..latest + SAMPLE_RATE as i64 / 10).contains(&index) {
+                            let mix = pending.entry(index).or_default();
+                            mix[0] += pair[0];
+                            mix[1] += pair[1];
                         }
-                        mic_pending.drain(..n);
-                        if mic_pending.len() > FRAME_SAMPLES * 16 {
-                            mic_pending.clear(); // mic ran away: resync
-                        }
-                    }
-                }
-
-                let Some(enc) = encoder.as_ref() else {
-                    // Encoder not ready: cap the pending queue so a stalled AAC
-                    // MFT cannot grow the loopback history without bound.
-                    if pending.len() > FRAME_SAMPLES * 16 {
-                        pending.drain(..pending.len() - FRAME_SAMPLES * 16);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                    continue;
-                };
-
-                let epoch = qpc_first.unwrap_or(origin);
-                while pending.len() >= FRAME_SAMPLES {
-                    pcm.clear();
-                    pcm.extend(
-                        pending
-                            .drain(..FRAME_SAMPLES)
-                            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
-                    );
-
-                    let pts = ((epoch - origin) as i128 * HNS_PER_SECOND as i128 / freq as i128)
-                        as i64
-                        + samples_written * HNS_PER_SECOND / SAMPLE_RATE as i64;
-                    samples_written += 1024;
-
-                    let gen = generation.load(Ordering::Acquire);
-                    let ring_ref = &ring;
-                    let _ = enc.encode(&pcm, pts, |payload, t, d| {
-                        ring_ref.lock().push(EncodedPacket {
-                            track: TrackKind::Audio,
-                            data: Arc::from(payload.into_boxed_slice()),
-                            pts_hns: t,
-                            duration_hns: d,
-                            keyframe: true,
-                            generation: gen,
-                        });
                     });
+                    if let Err(e) = result {
+                        *status.lock() = Some(format!("Audio read from {}: {e}", ep.name));
+                        return false;
+                    }
+                    true
+                });
+                pending.retain(|&index, _| index >= min_frame);
+                {
+                    let mut names = sources.lock();
+                    if !names.iter().map(String::as_str).eq(endpoints
+                        .values()
+                        .filter(|ep| ep.loopback)
+                        .map(|ep| ep.name.as_str()))
+                    {
+                        *names = endpoints
+                            .values()
+                            .filter(|ep| ep.loopback)
+                            .map(|ep| ep.name.clone())
+                            .collect();
+                    }
+                }
+                {
+                    let live_mic = endpoints
+                        .values()
+                        .find(|ep| !ep.loopback)
+                        .map(|ep| ep.name.as_str());
+                    let mut current_mic = mic_source.lock();
+                    if current_mic.as_deref() != live_mic {
+                        *current_mic = live_mic.map(str::to_owned);
+                    }
                 }
 
-                std::thread::sleep(std::time::Duration::from_millis(8));
+                if let Some(enc) = encoder.as_ref().filter(|_| !endpoints.is_empty()) {
+                    let mut start = *cursor.get_or_insert_with(|| {
+                        pending
+                            .first_key_value()
+                            .map_or(ready.max(0), |(&index, _)| index.min(ready.max(0)))
+                    });
+                    while start + 1024 <= ready {
+                        let mut pcm = [0i16; 2048];
+                        for (offset, frame) in pcm.chunks_exact_mut(2).enumerate() {
+                            let pair = protect_peak(
+                                pending.remove(&(start + offset as i64)).unwrap_or_default(),
+                            );
+                            frame[0] = (pair[0] * 32767.0) as i16;
+                            frame[1] = (pair[1] * 32767.0) as i16;
+                        }
+                        let pts = start * HNS_PER_SECOND / SAMPLE_RATE as i64;
+                        let result = enc.encode(&pcm, pts, |payload, t, d| {
+                            let mut ring = ring.lock();
+                            if generation.load(Ordering::Acquire) == gen {
+                                ring.push(EncodedPacket {
+                                    track: TrackKind::Audio,
+                                    data: Arc::from(payload.into_boxed_slice()),
+                                    pts_hns: t,
+                                    duration_hns: d,
+                                    keyframe: true,
+                                    generation: gen,
+                                });
+                            }
+                        });
+                        if let Err(e) = result {
+                            *status.lock() = Some(format!("AAC encode: {e}"));
+                            encoder = None;
+                            cursor = None;
+                            break;
+                        }
+                        start += 1024;
+                        cursor = Some(start);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(8));
             }
-
-            if let Some(ep) = loopback.as_ref() {
-                let _ = ep.client.Stop();
-            }
-            if let Some(ep) = microphone.as_ref() {
-                let _ = ep.client.Stop();
-            }
+            sources.lock().clear();
+            *mic_source.lock() = None;
+            drop(endpoints);
+            drop(encoder);
             let _ = MFShutdown();
             CoUninitialize();
         }
     }
 }
 
-// ---------------------------------------------------------------------------
 // Non-Windows stub
 // ---------------------------------------------------------------------------
 
@@ -550,6 +671,9 @@ mod imp {
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
         _status: Arc<Mutex<Option<String>>>,
+        _sources: Arc<Mutex<Vec<String>>>,
+        _mic_source: Arc<Mutex<Option<String>>>,
+        _clock: CaptureClock,
     ) {
         // 21.3 ms AAC frames of silence keep the muxer path exercised.
         let frame_hns = 1024 * HNS_PER_SECOND / SAMPLE_RATE as i64;
@@ -566,5 +690,73 @@ mod imp {
             pts += frame_hns;
             std::thread::sleep(std::time::Duration::from_millis(21));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surround_mix_preserves_unity_stereo_and_peak_headroom() {
+        let weights = channel_weights(8, 0x63f);
+        assert_eq!(weights, channel_weights(8, 0));
+        for (index, sides) in weights.iter().enumerate() {
+            assert!(sides.iter().any(|&gain| gain > 0.0), "channel {index}");
+        }
+        // Stereo front channels on a 7.1 endpoint stay at unity (0 dB) so stereo
+        // apps like Discord are not attenuated by -11 dB.
+        assert_eq!(weights[0], [1.0, 0.0]);
+        assert_eq!(weights[1], [0.0, 1.0]);
+        assert_eq!(weights[6][1], 0.0);
+        assert_eq!(weights[7][0], 0.0);
+        assert_eq!(protect_peak([0.8, -0.5]), [0.8, -0.5]);
+        assert_eq!(protect_peak([0.8 + 0.8, -0.5 - 0.3]), [1.0, -0.5]);
+    }
+
+    #[test]
+    fn resampling_recovers_from_sustained_clock_lead() {
+        let packet: Vec<_> = (0..480).map(|i| [i as f32 / 480.0, 0.0]).collect();
+        let mut resampler = Resampler::new(48_000);
+        let mut emitted = Vec::new();
+        // Packet 0 arrives at frame 500 -> cursor advances to 980.
+        resampler.push(0, 500, &packet, |i, v| emitted.push((i, v)));
+        assert_eq!(emitted.len(), 480);
+        assert_eq!(resampler.next, 980);
+        // Packet 1 arrives 120 frames (>2 ms) earlier than expected (clock lead).
+        // Resampler realigns once without duplicating already-emitted frames.
+        emitted.clear();
+        resampler.push(480, 860, &packet, |i, v| emitted.push((i, v)));
+        assert_eq!(emitted.first().unwrap().0, 980);
+        assert_eq!(emitted.last().unwrap().0, 1339);
+        assert_eq!(resampler.next, 1340);
+        // Packet 2 continues normally from 1340 with zero dropped or duplicated samples.
+        emitted.clear();
+        resampler.push(960, 1340, &packet, |i, v| emitted.push((i, v)));
+        assert_eq!(emitted.len(), 480);
+        assert_eq!(emitted.first().unwrap().0, 1340);
+        assert_eq!(emitted.last().unwrap().0, 1819);
+    }
+
+    #[test]
+    fn resampling_preserves_fractional_phase_across_packets() {
+        let input: Vec<_> = (0..442).map(|i| [i as f32, 0.0]).collect();
+        let mut resampler = Resampler::new(44_100);
+        let mut output = Vec::new();
+        resampler.push(0, 200, &input[..173], |i, value| output.push((i, value)));
+        resampler.push(173, 388, &input[173..], |i, value| output.push((i, value)));
+        assert_eq!(output.len(), 481);
+        for (i, (frame, pair)) in output.into_iter().enumerate() {
+            assert_eq!(frame, 200 + i as i64);
+            assert!((pair[0] - i as f32 * 44_100.0 / 48_000.0).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn wasapi_qpc_is_already_in_hundred_nanosecond_units() {
+        let raw_origin = 3_579_545 * 60;
+        let origin_hns = raw_origin * HNS_PER_SECOND / 3_579_545;
+        assert_eq!(timestamp_frame(origin_hns + 100_000, origin_hns), 480);
+        assert_eq!(timestamp_frame(origin_hns - 100_000, origin_hns), -480);
     }
 }

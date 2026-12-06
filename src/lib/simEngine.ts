@@ -57,6 +57,7 @@ export class SimEngine {
   private legs: Leg[] = [];
   private mime = "";
   private running = false;
+  captureSystemAudio = true;
   private startedAt = 0;
   private frameCount = 0;
   private lastFpsSample = 0;
@@ -115,15 +116,11 @@ export class SimEngine {
     if (!ctx || !canvas) return;
     const { width: w, height: h } = canvas;
 
-    const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, "#070a16");
-    bg.addColorStop(0.5, "#0a1026");
-    bg.addColorStop(1, "#12061c");
-    ctx.fillStyle = bg;
+    ctx.fillStyle = "#e4e6e3";
     ctx.fillRect(0, 0, w, h);
 
     // Perspective grid, scrolling toward the viewer.
-    ctx.strokeStyle = "rgba(94, 234, 255, 0.32)";
+    ctx.strokeStyle = "rgba(98, 103, 109, 0.32)";
     ctx.lineWidth = 1.4;
     const horizon = h * 0.52;
     for (let i = 0; i < 26; i++) {
@@ -146,11 +143,7 @@ export class SimEngine {
 
     // Sun / target reticle.
     const sunY = horizon - 74;
-    const sun = ctx.createRadialGradient(w / 2, sunY, 6, w / 2, sunY, 120);
-    sun.addColorStop(0, "rgba(255, 92, 168, 0.95)");
-    sun.addColorStop(0.6, "rgba(255, 92, 168, 0.18)");
-    sun.addColorStop(1, "rgba(255, 92, 168, 0)");
-    ctx.fillStyle = sun;
+    ctx.fillStyle = "#d9dcd8";
     ctx.beginPath();
     ctx.arc(w / 2, sunY, 120, 0, Math.PI * 2);
     ctx.fill();
@@ -161,21 +154,21 @@ export class SimEngine {
       const x = w / 2 + Math.sin(phase) * (w * 0.34);
       const y = horizon + 40 + Math.abs(Math.cos(phase * 1.4)) * (h * 0.3);
       const size = 12 + i * 4;
-      ctx.fillStyle = i % 2 === 0 ? "rgba(118,255,156,0.9)" : "rgba(255,95,109,0.9)";
+      ctx.fillStyle = i % 2 === 0 ? "rgba(98,103,109,0.9)" : "rgba(132,137,143,0.9)";
       ctx.fillRect(x - size / 2, y - size, size, size * 1.8);
       ctx.strokeStyle = "rgba(255,255,255,0.35)";
       ctx.strokeRect(x - size / 2, y - size, size, size * 1.8);
     }
 
     // HUD.
-    ctx.fillStyle = "rgba(0,0,0,0.42)";
+    ctx.fillStyle = "#eaece9";
     ctx.fillRect(24, 24, 300, 92);
-    ctx.strokeStyle = "rgba(94,234,255,0.5)";
+    ctx.strokeStyle = "rgba(98,103,109,0.5)";
     ctx.strokeRect(24, 24, 300, 92);
-    ctx.fillStyle = "#5eeaff";
+    ctx.fillStyle = "#24272b";
     ctx.font = "600 22px ui-monospace, monospace";
     ctx.fillText("CLIPFLOW · SYNTHETIC FEED", 40, 58);
-    ctx.fillStyle = "#e6ecff";
+    ctx.fillStyle = "#62676d";
     ctx.font = "500 16px ui-monospace, monospace";
     ctx.fillText(`T+${((t - this.startedAt) / 1000).toFixed(2)}s`, 40, 84);
     ctx.fillText(`${this.measuredFps.toFixed(0)} FPS · ${this.bitrateKbps / 1000} Mb/s`, 40, 104);
@@ -351,8 +344,10 @@ export class SimEngine {
       gpu_submit_ms_avg: this.running ? 0.24 + jitter * 0.12 : 0,
       dropped_frames: this.droppedFrames,
       device_resets: this.deviceResets,
-      audio_system: true,
+      audio_system: this.running && this.captureSystemAudio,
+      audioSources: this.running && this.captureSystemAudio ? ["Default Output (WASAPI Loopback)"] : [],
       audio_mic: false,
+      audioMicSource: null,
       audio_drift_ms: this.running ? (Math.sin(performance.now() / 4200) * 1.4) : 0,
       audio_error: null,
       privacy_active: this.privacyGated,

@@ -52,20 +52,20 @@ function IconButton({
   label: string;
   title: string;
   onClick: (e: React.MouseEvent) => void;
-  tone?: "cyan" | "magenta" | "rose" | "slate";
+  tone?: "cyan" | "accent" | "rose" | "slate";
 }) {
   const tones = {
-    cyan: "hover:border-cyan-300/60 hover:text-cyan-200",
-    magenta: "hover:border-fuchsia-300/60 hover:text-fuchsia-200",
-    rose: "hover:border-rose-400/60 hover:text-rose-300",
-    slate: "hover:border-white/30 hover:text-slate-100",
+    cyan: "hover:border-edge-strong hover:text-ink",
+    accent: "hover:border-edge-strong hover:text-ink",
+    rose: "hover:border-edge-strong hover:text-danger",
+    slate: "hover:border-edge-strong hover:text-ink",
   } as const;
   return (
     <button
       title={title}
       onClick={onClick}
       className={cn(
-        "grid h-7 w-7 place-items-center rounded-md border border-white/12 bg-black/60 text-[11px] text-slate-300 backdrop-blur transition",
+        "grid h-7 w-7 place-items-center rounded-md border border-edge bg-inset text-[11px] text-ink transition",
         tones[tone],
       )}
     >
@@ -174,14 +174,14 @@ const ClipCard = memo(function ClipCard({
   return (
     <article
       className={cn(
-        "panel panel-hover group relative cursor-pointer overflow-hidden rounded-xl transition-colors",
-        selected && "border-cyan-300/70 ring-2 ring-cyan-300/60",
+        "panel panel-hover group relative cursor-pointer overflow-hidden rounded-md transition-colors",
+        selected && "border-edge-strong ring-2 ring-edge-strong",
       )}
       onClick={handleClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div className="relative aspect-video w-full overflow-hidden bg-black">
+      <div className="relative aspect-video w-full overflow-hidden bg-inset">
         {thumb ? (
           <img
             src={thumb}
@@ -194,8 +194,8 @@ const ClipCard = memo(function ClipCard({
             )}
           />
         ) : (
-          <div className="bg-grid absolute inset-0 grid place-items-center bg-[#080b16]">
-            <span className="animate-pulse font-mono text-[10px] tracking-[0.2em] text-slate-600">
+          <div className="absolute inset-0 grid place-items-center bg-inset">
+            <span className="animate-pulse font-mono text-[10px] tracking-[0.2em] text-secondary">
               LOADING THUMBNAIL…
             </span>
           </div>
@@ -216,23 +216,22 @@ const ClipCard = memo(function ClipCard({
           />
         )}
 
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#05060d] via-transparent to-transparent" />
 
         {clip.game && (
-          <span className="absolute left-2 top-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[9px] tracking-wide text-lime-200">
+          <span className="absolute left-2 top-2 rounded bg-inset px-1.5 py-0.5 font-mono text-[9px] tracking-wide text-healthy">
             {clip.game.toUpperCase()}
           </span>
         )}
 
-        <span className="absolute bottom-2 left-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-cyan-200">
+        <span className="absolute bottom-2 left-2 rounded bg-inset px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-ink">
           {formatDuration(clip.duration_seconds)}
         </span>
-        <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-slate-300">
+        <span className="absolute bottom-2 right-2 rounded bg-inset px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-ink">
           {clip.height}p{clip.fps}
         </span>
 
         {clip.favorite && (
-          <span className="absolute left-2 top-8 rounded bg-amber-400/90 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wide text-black">
+          <span className="absolute left-2 top-8 rounded bg-active px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wide text-ink">
             ★
           </span>
         )}
@@ -275,7 +274,7 @@ const ClipCard = memo(function ClipCard({
           <IconButton
             label="⧉"
             title="Copy video to clipboard"
-            tone="magenta"
+            tone="accent"
             onClick={(e) => {
               e.stopPropagation();
               onCopy(clip);
@@ -304,27 +303,27 @@ const ClipCard = memo(function ClipCard({
 
       {/* Fixed heights throughout so every card in a row is identical in size. */}
       <div className={compact ? "px-2.5 py-2" : "px-3 py-2.5"}>
-        <div className="h-5 truncate text-[13px] font-medium text-slate-100">{clip.title}</div>
+        <div className="h-5 truncate text-[13px] font-medium text-ink">{clip.title}</div>
         <div className="mt-1 flex h-4 items-center gap-1 overflow-hidden">
           {clip.tags.length > 0 && (
             <>
               {clip.tags.slice(0, 3).map((t) => (
                 <span
                   key={t}
-                  className="shrink-0 rounded-full border border-fuchsia-300/25 bg-fuchsia-500/10 px-1.5 py-px font-mono text-[9px] text-fuchsia-200/90"
+                  className="shrink-0 rounded-full border border-edge-strong bg-active px-1.5 py-px font-mono text-[9px] text-ink"
                 >
                   #{t}
                 </span>
               ))}
               {clip.tags.length > 3 && (
-                <span className="shrink-0 font-mono text-[9px] text-slate-600">
+                <span className="shrink-0 font-mono text-[9px] text-secondary">
                   +{clip.tags.length - 3}
                 </span>
               )}
             </>
           )}
         </div>
-        <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-500">
+        <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-secondary">
           <span>{formatRelativeTime(clip.created_unix_ms)}</span>
           <span>{formatBytes(clip.size_bytes)}</span>
         </div>
@@ -369,22 +368,22 @@ const GalleryGrid = memo(function GalleryGrid({
     content = (
       <div className={gridClass}>
         {Array.from({ length: compact ? 8 : 6 }).map((_, i) => (
-          <div key={i} className="panel h-[190px] animate-pulse rounded-xl opacity-50" />
+          <div key={i} className="panel h-[190px] animate-pulse rounded-md opacity-50" />
         ))}
       </div>
     );
   } else if (clips.length === 0) {
     content = (
-      <div className="panel bg-grid flex flex-col items-center justify-center gap-3 rounded-2xl px-6 py-16 text-center">
-        <div className="grid h-14 w-14 place-items-center rounded-2xl border border-cyan-300/30 bg-cyan-400/10 text-2xl">
+      <div className="panel flex flex-col items-center justify-center gap-3 rounded-md px-6 py-16 text-center">
+        <div className="grid h-14 w-14 place-items-center rounded-md border border-edge-strong bg-active text-2xl">
           🎬
         </div>
-        <div className="font-mono text-sm tracking-[0.18em] text-slate-300">
+        <div className="font-mono text-sm tracking-[0.18em] text-ink">
           NO CLIPS YET
         </div>
-        <p className="max-w-sm text-[13px] leading-relaxed text-slate-500">
+        <p className="max-w-sm text-[13px] leading-relaxed text-secondary">
           The rolling buffer is filling up in memory. Hit{" "}
-          <span className="font-mono text-cyan-300">Alt + C</span> at any moment and the
+          <span className="font-mono text-ink">Alt + C</span> at any moment and the
           last seconds of gameplay land here instantly.
         </p>
       </div>
