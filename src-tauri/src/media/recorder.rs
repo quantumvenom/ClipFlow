@@ -724,7 +724,7 @@ impl CaptureEngine {
                 // The capture thread must never be starved by the game, but it
                 // must also never starve the game: "above normal" is the sweet
                 // spot measured across NVENC/AMF/QSV on 6-16 core parts.
-                set_thread_priority_above_normal();
+                set_capture_thread_priority();
                 platform::capture_loop(shared, thread_cfg, fmt, clock);
             })
             .map_err(|e| RecorderError::Other(format!("failed to spawn capture thread: {e}")))?;
@@ -808,6 +808,8 @@ impl CaptureEngine {
 
     /// The Alt+C path. Target: < 50 ms wall clock for a 60 s 1080p60 buffer.
     pub fn flush_to_disk(&self, max_seconds: Option<f32>) -> RResult<ClipWriteResult> {
+        #[cfg(windows)]
+        let _priority = MuxPriority::lower();
         if !self.is_running() {
             return Err(RecorderError::NotRunning);
         }
@@ -905,8 +907,46 @@ mod win {
     };
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject, INFINITE, TIMER_ALL_ACCESS,
     };
+
+    const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+
+    struct FrameTimer(Option<HANDLE>);
+
+    impl FrameTimer {
+        fn new() -> Self {
+            Self(unsafe {
+                CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).ok()
+            })
+        }
+
+        fn wait_until(&self, deadline: Instant) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            if let Some(timer) = self.0 {
+                let due = -(remaining.as_nanos().div_ceil(100) as i64);
+                if unsafe {
+                    SetWaitableTimer(timer, &due, 0, None, None, false).is_ok()
+                        && WaitForSingleObject(timer, INFINITE) == windows::Win32::Foundation::WAIT_OBJECT_0
+                } {
+                    return;
+                }
+            }
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    impl Drop for FrameTimer {
+        fn drop(&mut self) {
+            if let Some(timer) = self.0 {
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(timer) };
+            }
+        }
+    }
 
     pub(super) fn hr(e: windows::core::Error) -> RecorderError {
         RecorderError::Win(format!("{} (0x{:08X})", e.message(), e.code().0 as u32))
@@ -1062,6 +1102,10 @@ mod win {
 
             let device = device.ok_or_else(|| RecorderError::Other("no d3d11 device".into()))?;
             let context = context.ok_or_else(|| RecorderError::Other("no d3d11 context".into()))?;
+
+            if let Err(error) = device.cast::<IDXGIDevice>().and_then(|dxgi| dxgi.SetGPUThreadPriority(-7)) {
+                log::warn!("[clipflow] could not lower GPU scheduling priority: {error}");
+            }
 
             // Desktop Duplication + MF both call into the device from several
             // threads; without this the driver will happily corrupt itself.
@@ -1260,6 +1304,40 @@ mod win {
     }
 
     // ------------------------------------------------ hardware H.264 MFT
+    #[windows::core::implement(IMFAsyncCallback)]
+    struct SurfaceRecycler {
+        pool: Arc<Mutex<std::collections::VecDeque<ID3D11Texture2D>>>,
+        surface: Mutex<Option<ID3D11Texture2D>>,
+    }
+
+    impl IMFAsyncCallback_Impl for SurfaceRecycler_Impl {
+        fn GetParameters(
+            &self,
+            pdwflags: *mut u32,
+            pdwqueue: *mut u32,
+        ) -> windows::core::Result<()> {
+            unsafe {
+                if !pdwflags.is_null() {
+                    *pdwflags = 0;
+                }
+                if !pdwqueue.is_null() {
+                    *pdwqueue = MFASYNC_CALLBACK_QUEUE_MULTITHREADED;
+                }
+            }
+            Ok(())
+        }
+
+        fn Invoke(&self, _pasyncresult: Option<&IMFAsyncResult>) -> windows::core::Result<()> {
+            if let Some(surface) = self.surface.lock().take() {
+                let mut pool = self.pool.lock();
+                if pool.len() < 12 {
+                    pool.push_back(surface);
+                }
+            }
+            Ok(())
+        }
+    }
+
     pub(super) struct HardwareEncoder {
         transform: IMFTransform,
         events: Option<IMFMediaEventGenerator>,
@@ -1271,6 +1349,7 @@ mod win {
         pub header: VideoFormatHeader,
         async_mode: bool,
         pending_input: u32,
+        input_surfaces: Arc<Mutex<std::collections::VecDeque<ID3D11Texture2D>>>,
         pending_output: u32,
         width: u32,
         height: u32,
@@ -1502,6 +1581,19 @@ mod win {
                     EncoderVendor::MediaFoundationSoftware
                 };
 
+                let mut input_surfaces = Vec::new();
+                if software_input.is_none() {
+                    input_surfaces.reserve(12);
+                    for _ in 0..12 {
+                        match Self::allocate_input_surface(device, width, height) {
+                            Ok(surface) => input_surfaces.push(surface),
+                            Err(error) => {
+                                log::warn!("[clipflow] encoder texture pool allocation: {error}");
+                                break;
+                            }
+                        }
+                    }
+                }
                 Ok(Self {
                     transform,
                     events,
@@ -1529,12 +1621,32 @@ mod win {
                     },
                     async_mode,
                     pending_input: 0,
+                    input_surfaces: Arc::new(Mutex::new(std::collections::VecDeque::from(input_surfaces))),
                     pending_output: 0,
                     width,
                     height,
                     fps,
                 })
             }
+        }
+
+        fn has_input_capacity(&mut self) -> RResult<bool> {
+            unsafe { self.pump_events()? };
+            Ok(!self.async_mode || self.pending_input != 0)
+        }
+
+        unsafe fn allocate_input_surface(device: &ID3D11Device, width: u32, height: u32) -> RResult<ID3D11Texture2D> {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width, Height: height, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                ..Default::default()
+            };
+            let mut surface = None;
+            device.CreateTexture2D(&desc, None, Some(&mut surface)).map_err(hr)?;
+            surface.ok_or_else(|| RecorderError::Other("no encoder input texture".into()))
         }
 
         /// Feeds one NV12 texture. `force_key` is used right after a device
@@ -1556,7 +1668,7 @@ mod win {
                     self.pending_input -= 1;
                 }
 
-                let buffer = if let Some((context, staging)) = &self.software_input {
+                let (buffer, tracked_surface) = if let Some((context, staging)) = &self.software_input {
                     let rows = self.height + self.height / 2;
                     let size = self.width * rows;
                     let buffer = MFCreateMemoryBuffer(size).map_err(hr)?;
@@ -1579,15 +1691,14 @@ mod win {
                     locked.map_err(hr)?;
                     buffer.Unlock().map_err(hr)?;
                     buffer.SetCurrentLength(size).map_err(hr)?;
-                    buffer
+                    (buffer, None)
                 } else {
-                    // The asynchronous encoder can retain the input after
-                    // ProcessInput returns. Give each sample its own surface.
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    texture.GetDesc(&mut desc);
-                    let mut surface = None;
-                    self.device.CreateTexture2D(&desc, None, Some(&mut surface)).map_err(hr)?;
-                    let surface = surface.ok_or_else(|| RecorderError::Other("no encoder input texture".into()))?;
+                    // Pop a recycled surface returned via IMFTrackedSample::SetAllocator,
+                    // or allocate a fresh NV12 surface if all pooled surfaces are in flight.
+                    let surface = match self.input_surfaces.lock().pop_front() {
+                        Some(surface) => surface,
+                        None => Self::allocate_input_surface(&self.device, self.width, self.height)?,
+                    };
                     self.context.CopyResource(&surface, texture);
                     let buffer = MFCreateDXGISurfaceBuffer(
                         &ID3D11Texture2D::IID,
@@ -1603,10 +1714,27 @@ mod win {
                             let _ = buffer.SetCurrentLength(len);
                         }
                     }
-                    buffer
+                    (buffer, Some(surface))
                 };
 
-                let sample = MFCreateSample().map_err(hr)?;
+                let sample = if let Some(surface) = tracked_surface {
+                    match MFCreateVideoSampleFromSurface(None) {
+                        Ok(sample) => {
+                            if let Ok(tracked) = sample.cast::<IMFTrackedSample>() {
+                                let callback: IMFAsyncCallback = SurfaceRecycler {
+                                    pool: Arc::clone(&self.input_surfaces),
+                                    surface: Mutex::new(Some(surface)),
+                                }
+                                .into();
+                                let _ = tracked.SetAllocator(&callback, None);
+                            }
+                            sample
+                        }
+                        Err(_) => MFCreateSample().map_err(hr)?,
+                    }
+                } else {
+                    MFCreateSample().map_err(hr)?
+                };
                 sample.AddBuffer(&buffer).map_err(hr)?;
                 sample.SetSampleTime(pts_hns).map_err(hr)?;
                 sample.SetSampleDuration(duration_hns).map_err(hr)?;
@@ -1950,26 +2078,13 @@ mod win {
         }
     }
 
-    pub(super) fn boost_thread() {
+    pub(super) fn lower_capture_thread_priority() {
         unsafe {
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-        }
-        // MMCSS "Capture" class prevents the scheduler from parking us while a
-        // full-screen game hogs the CPU.
-        unsafe {
-            let mut task_index = 0u32;
-            let class: Vec<u16> = "Capture\0".encode_utf16().collect();
-            let h: HANDLE = AvSetMmThreadCharacteristicsW(
-                PCWSTR(class.as_ptr()),
-                &mut task_index,
-            )
-            .unwrap_or_default();
-            let _ = h; // released implicitly at process exit
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
     }
 
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 
     // ------------------------------------------------------- capture loop
     pub(super) fn capture_loop(
@@ -2061,6 +2176,7 @@ mod win {
             let frame_hns = HNS_PER_SECOND / cfg.target_fps.max(1) as i64;
 
             let mut next_deadline = Instant::now();
+            let timer = FrameTimer::new();
             let mut force_key = true;
             let mut was_gated = false;
             let mut last_texture: Option<ID3D11Texture2D> = None;
@@ -2087,18 +2203,7 @@ mod win {
                     continue 'outer;
                 }
 
-                // Frame pacing: sleep to the deadline, then spin the last 1 ms
-                // for jitter under 0.3 ms without burning a whole core.
-                let now = Instant::now();
-                if now < next_deadline {
-                    let remaining = next_deadline - now;
-                    if remaining > Duration::from_millis(2) {
-                        std::thread::sleep(remaining - Duration::from_millis(1));
-                    }
-                    while Instant::now() < next_deadline {
-                        std::hint::spin_loop();
-                    }
-                }
+                timer.wait_until(next_deadline);
                 next_deadline += frame_interval;
                 if Instant::now() > next_deadline + frame_interval * 4 {
                     // We fell badly behind (machine suspended, GPU stalled):
@@ -2117,10 +2222,9 @@ mod win {
                 };
 
                 let mut texture: Option<ID3D11Texture2D> = None;
-                let acquired = acquire.is_ok();
                 match acquire {
                     Ok(()) => {
-                        if let Some(res) = resource.as_ref() {
+                        if let Some(res) = resource.take() {
                             match res.cast::<ID3D11Texture2D>() {
                                 Ok(t) => {
                                     // DXGI owns the acquired surface until ReleaseFrame.
@@ -2143,8 +2247,6 @@ mod win {
                                     if let Some(cached) = &last_texture {
                                         unsafe { gfx.context.CopyResource(cached, &t) };
                                         texture = Some(cached.clone());
-                                    } else {
-                                        texture = Some(t);
                                     }
                                 }
                                 Err(e) => {
@@ -2152,6 +2254,7 @@ mod win {
                                 }
                             }
                         }
+                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                         // Nothing changed on screen. Re-encode the previous
@@ -2178,6 +2281,45 @@ mod win {
                     }
                 }
 
+                let mut sink = |payload: Vec<u8>, pts, dur, key| {
+                    let pkt = EncodedPacket {
+                        track: TrackKind::Video,
+                        data: Arc::from(payload.into_boxed_slice()),
+                        pts_hns: pts,
+                        duration_hns: dur,
+                        keyframe: key,
+                        generation,
+                    };
+                    let mut ring = shared.ring.lock();
+                    if !shared.privacy_gate.load(Ordering::Acquire) {
+                        ring.push(pkt);
+                    }
+                };
+
+                let capacity = if encoder.async_mode {
+                    encoder.drain(&mut sink).and_then(|()| encoder.has_input_capacity())
+                } else {
+                    Ok(true)
+                };
+                let capacity = match capacity {
+                    Ok(capacity) => capacity,
+                    Err(error) => {
+                        log::warn!("[clipflow] encoder output/input events: {error}");
+                        if encoder.info.hardware {
+                            software_only = true;
+                            shared.generation.fetch_add(1, Ordering::AcqRel);
+                            shared.ring.lock().clear();
+                            continue 'outer;
+                        }
+                        output_errors += 1;
+                        if output_errors >= 3 {
+                            shared.fail(format!("Software H.264 output failed: {error}"));
+                            return;
+                        }
+                        false
+                    }
+                };
+
                 if let Some(tex) = texture.as_ref() {
                     // Privacy mode: no game is focused, so this frame is dropped
                     // before the encoder — the ring can never hold desktop
@@ -2185,6 +2327,8 @@ mod win {
                     // a key frame so the buffer restarts cleanly.
                     if shared.privacy_gate.load(Ordering::Acquire) {
                         was_gated = true;
+                    } else if !capacity {
+                        shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
                     } else if let Err(e) = converter.convert(tex) {
                         log::warn!("[clipflow] color convert failed: {e}");
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
@@ -2209,9 +2353,6 @@ mod win {
                             }
                             Err(e) => {
                                 shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                                if acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
-                                }
                                 if encoder.info.hardware {
                                     log::warn!("[clipflow] hardware encoder submit failed: {e}");
                                     software_only = true;
@@ -2224,25 +2365,11 @@ mod win {
                             }
                         }
 
-                        let ring = Arc::clone(&shared.ring);
-                        let drain = encoder.drain(|payload, pts, dur, key| {
-                            let pkt = EncodedPacket {
-                                track: TrackKind::Video,
-                                data: Arc::from(payload.into_boxed_slice()),
-                                pts_hns: pts,
-                                duration_hns: dur,
-                                keyframe: key,
-                                generation,
-                            };
-                            ring.lock().push(pkt);
-                        });
+                        let drain = encoder.drain(&mut sink);
 
                         if let Err(e) = drain {
                             log::warn!("[clipflow] encoder drain failed: {e}");
                             if encoder.info.hardware {
-                                if acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
-                                }
                                 software_only = true;
                                 shared.generation.fetch_add(1, Ordering::AcqRel);
                                 shared.ring.lock().clear();
@@ -2250,9 +2377,6 @@ mod win {
                             }
                             output_errors += 1;
                             if output_errors >= 3 {
-                                if acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
-                                }
                                 shared.fail(format!("Software H.264 output failed: {e}"));
                                 return;
                             }
@@ -2263,10 +2387,6 @@ mod win {
                             .encode_ns_total
                             .fetch_add(encode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
-                }
-
-                if acquired {
-                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
                 }
 
                 if fps_window.elapsed() >= Duration::from_millis(500) {
@@ -2298,7 +2418,7 @@ mod sim {
         18 * 1024 * 1024
     }
 
-    pub(super) fn boost_thread() {}
+    pub(super) fn lower_capture_thread_priority() {}
 
     pub(super) fn mux(
         path: &Path,
@@ -2434,11 +2554,48 @@ fn mux_packets_to_mp4(
 }
 
 pub fn process_rss_bytes() -> u64 {
-    platform::rss_bytes()
+    static CACHE: parking_lot::Mutex<Option<(Instant, u64)>> = parking_lot::Mutex::new(None);
+    let mut cache = CACHE.lock();
+    if let Some((sampled, bytes)) = *cache {
+        if sampled.elapsed() < Duration::from_secs(2) {
+            return bytes;
+        }
+    }
+    let bytes = platform::rss_bytes();
+    *cache = Some((Instant::now(), bytes));
+    bytes
 }
 
-fn set_thread_priority_above_normal() {
-    platform::boost_thread();
+#[cfg(windows)]
+struct MuxPriority(Option<i32>);
+
+#[cfg(windows)]
+impl MuxPriority {
+    fn lower() -> Self {
+        use windows::Win32::System::Threading::*;
+        unsafe {
+            let thread = GetCurrentThread();
+            let previous = GetThreadPriority(thread);
+            Self((previous != i32::MAX && previous > THREAD_PRIORITY_BELOW_NORMAL.0
+                && SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL).is_ok()).then_some(previous))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MuxPriority {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::*;
+        if let Some(previous) = self.0 {
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(previous)) };
+        }
+    }
+}
+
+
+
+fn set_capture_thread_priority() {
+    platform::lower_capture_thread_priority();
 }
 
 // ---------------------------------------------------------------------------

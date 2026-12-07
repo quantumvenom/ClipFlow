@@ -316,13 +316,15 @@ export default function App() {
           setSessionSaves((n) => n + 1);
           setSessionBytes((b) => b + payload.clip.size_bytes);
           if (settingsRef.current.playSaveSound) playSaveSound();
-          pushToast(
-            "ok",
-            `Clip saved in ${payload.flushMs.toFixed(1)} ms`,
-            `${payload.clip.file_name} · ${formatDuration(payload.clip.duration_seconds)} · ${formatBytes(
-              payload.clip.size_bytes,
-            )}`,
-          );
+          if (!native) {
+            pushToast(
+              "ok",
+              `Clip saved in ${payload.flushMs.toFixed(1)} ms`,
+              `${payload.clip.file_name} · ${formatDuration(payload.clip.duration_seconds)} · ${formatBytes(
+                payload.clip.size_bytes,
+              )}`,
+            );
+          }
           // The Rust side decides: hotkey saves while a game has focus do NOT
           // raise the deck (that would steal focus and minimise the game), so
           // the trimmer must stay closed then. Browser sim falls back to the
@@ -347,7 +349,7 @@ export default function App() {
       disposed = true;
       offs.forEach((off) => off());
     };
-  }, [pushToast]);
+  }, [native, pushToast]);
 
   // ------------------------------------------------------------- actions
   const handleSave = useCallback(

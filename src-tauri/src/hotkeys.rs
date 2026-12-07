@@ -170,11 +170,30 @@ pub fn trigger_save(app: AppHandle) {
         match result {
             Ok(Ok((write, focused))) => {
                 let path = std::path::PathBuf::from(&write.path);
-                let thumbnail = crate::media::library::extract_thumbnail(
-                    &path,
-                    (write.duration_seconds * 0.35).clamp(0.2, 6.0),
-                )
-                .ok();
+                crate::toast::show_clip_saved(&write.file_name);
+                let focused_exe = focused
+                    .map(|g| g.exe.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let safe_to_raise =
+                    focused_exe.starts_with("clipflow") || focused_exe.starts_with("explorer");
+                let foreground_safe = || {
+                    crate::foreground::get_foreground_game().is_some_and(|game| {
+                        let exe = game.exe.to_ascii_lowercase();
+                        exe.starts_with("clipflow") || exe.starts_with("explorer")
+                    })
+                };
+                let thumbnail = if safe_to_raise
+                    && app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false))
+                    && foreground_safe()
+                {
+                    crate::media::library::extract_thumbnail(
+                        &path,
+                        (write.duration_seconds * 0.35).clamp(0.2, 6.0),
+                    )
+                    .ok()
+                } else {
+                    None
+                };
 
                 let clip = crate::media::library::ClipMetadata {
                     id: format!(
@@ -198,34 +217,7 @@ pub fn trigger_save(app: AppHandle) {
                     tags: Vec::new(),
                 };
 
-                // Never steal focus from a fullscreen game. Raising the deck
-                // mid-match minimises/pauses exclusive-fullscreen games, which
-                // is exactly what the user reported. Only raise ClipFlow when
-                // the foreground is *explicitly* known to be our own window or
-                // the desktop; when a game has focus — or the query fails and
-                // we cannot tell (conservative default) — confirm the save
-                // with a native Windows toast instead, because toasts do not
-                // steal focus.
-                let focused_exe = focused
-                    .map(|g| g.exe.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let safe_to_raise =
-                    focused_exe.starts_with("clipflow") || focused_exe.starts_with("explorer");
-                let raise_deck = open_trimmer && safe_to_raise;
-
-                if open_trimmer && !safe_to_raise {
-                    use tauri_plugin_notification::NotificationExt;
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Clip saved")
-                        .body(format!(
-                            "{} · {:.0} ms",
-                            write.file_name, write.flush_ms
-                        ))
-                        .show();
-                }
-
+                let raise_deck = open_trimmer && safe_to_raise && foreground_safe();
                 let _ = app.emit(
                     crate::commands::EVT_CLIP_SAVED,
                     crate::commands::ClipSavedPayload {

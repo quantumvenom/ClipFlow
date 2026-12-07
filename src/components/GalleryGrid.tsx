@@ -115,9 +115,9 @@ const ClipCard = memo(function ClipCard({
   const [thumb, setThumb] = useState(clip.thumbnail);
   const src = clip.preview_url ?? assetUrl(clip.path);
 
-  // Lazy thumbnail: the card only mounts when it is (near) visible thanks to
-  // the virtualised grid, so requesting here means thumbnails decode on scroll
-  // — never thousands up front. Cached per path so re-scans are free.
+  // Lazy thumbnail: only request thumbnails when the ClipFlow window is
+  // actually visible — never trigger MP4 video decoding in the background
+  // while the user is playing a game with ClipFlow minimized to tray.
   useEffect(() => {
     if (clip.thumbnail) {
       setThumb(clip.thumbnail);
@@ -129,16 +129,26 @@ const ClipCard = memo(function ClipCard({
       return;
     }
     let alive = true;
-    void clipflow
-      .getClipThumbnail(clip.path, 1)
-      .then((t) => {
-        if (!alive || !t) return;
-        cacheThumb(clip.path, t);
-        setThumb(t);
-      })
-      .catch(() => undefined);
+    let requested = false;
+    const requestThumbnail = () => {
+      if (!alive || requested || document.visibilityState !== "visible") return;
+      requested = true;
+      void clipflow
+        .getClipThumbnail(clip.path, 1)
+        .then((t) => {
+          if (!alive || !t) return;
+          cacheThumb(clip.path, t);
+          setThumb(t);
+        })
+        .catch(() => {
+          requested = false;
+        });
+    };
+    requestThumbnail();
+    document.addEventListener("visibilitychange", requestThumbnail);
     return () => {
       alive = false;
+      document.removeEventListener("visibilitychange", requestThumbnail);
     };
   }, [clip.path, clip.thumbnail]);
 

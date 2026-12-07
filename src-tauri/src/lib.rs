@@ -3,6 +3,7 @@
 //! Tauri v2 application setup: tray icon, global shortcuts, the stats
 //! heartbeat and the IPC surface.
 
+mod toast;
 pub mod clipmeta;
 pub mod commands;
 pub mod foreground;
@@ -151,8 +152,7 @@ pub fn run() {
                 });
             }
 
-            // Stats heartbeat: 4 Hz is enough for smooth gauges and costs
-            // roughly nothing (one atomic read per field).
+            // Update gauges only while a surface can display them.
             let h = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_millis(250));
@@ -162,6 +162,11 @@ pub fn run() {
                     let Some(state) = h.try_state::<AppState>() else {
                         break;
                     };
+                    if !["main", "hud"].iter().any(|label| {
+                        h.get_webview_window(label).is_some_and(|window| window.is_visible().unwrap_or(false))
+                    }) {
+                        continue;
+                    }
                     let stats = state.engine.stats();
                     if h.emit(EVT_STATS, stats).is_err() {
                         break;
@@ -316,10 +321,11 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                         return;
                     }
                     let engine = Arc::clone(&state.engine);
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        engine.flush_to_disk(Some(30.0))
-                    })
-                    .await;
+                    match tauri::async_runtime::spawn_blocking(move || engine.flush_to_disk(Some(30.0))).await {
+                        Ok(Ok(write)) => toast::show_clip_saved(&write.file_name),
+                        Ok(Err(error)) => { let _ = h.emit(commands::EVT_ERROR, error.to_string()); }
+                        Err(error) => { let _ = h.emit(commands::EVT_ERROR, format!("flush task panicked: {error}")); }
+                    }
                 });
             }
             "toggle" => hotkeys::trigger_toggle(app.clone()),

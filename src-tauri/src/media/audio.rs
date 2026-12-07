@@ -203,6 +203,66 @@ mod imp {
     const FLOAT: windows::core::GUID =
         windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
+    const MIX_CAPACITY: usize = 65_536;
+
+    struct MixRing {
+        slots: Vec<Option<(i64, [f32; 2])>>,
+    }
+
+    impl MixRing {
+        fn new() -> Self {
+            Self { slots: vec![None; MIX_CAPACITY] }
+        }
+
+        fn clear(&mut self) {
+            self.slots.fill(None);
+        }
+
+        fn slot(index: i64) -> usize {
+            index as usize & (MIX_CAPACITY - 1)
+        }
+
+        fn add(&mut self, index: i64, pair: [f32; 2]) {
+            let slot = &mut self.slots[Self::slot(index)];
+            match slot {
+                Some((stamp, mix)) if *stamp == index => {
+                    mix[0] += pair[0];
+                    mix[1] += pair[1];
+                }
+                _ => *slot = Some((index, pair)),
+            }
+        }
+
+        fn contains(&self, index: i64) -> bool {
+            self.slots[Self::slot(index)].is_some_and(|(stamp, _)| stamp == index)
+        }
+
+        fn take(&mut self, index: i64) -> [f32; 2] {
+            if self.contains(index) {
+                self.slots[Self::slot(index)].take().unwrap().1
+            } else {
+                [0.0; 2]
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn mix_ring_wraps_accumulates_and_clears_consumed_audio() {
+        let mut ring = MixRing::new();
+        let last = MIX_CAPACITY as i64 - 1;
+        ring.add(last, [0.25, 0.5]);
+        ring.add(last, [0.5, -0.25]);
+        ring.add(last + 1, [0.125, 0.0]);
+        assert_eq!(ring.take(0), [0.0, 0.0]);
+        assert_eq!(ring.take(last), [0.75, 0.25]);
+        assert_eq!(ring.take(last), [0.0, 0.0]);
+        assert_eq!(ring.take(last + 1), [0.125, 0.0]);
+        ring.add(last + 2, [0.5, 0.5]);
+        ring.clear();
+        assert_eq!(ring.take(last + 2), [0.0, 0.0]);
+    }
+
     struct Endpoint {
         client: IAudioClient,
         capture: IAudioCaptureClient,
@@ -211,7 +271,9 @@ mod imp {
         weights: Vec<[f32; 2]>,
         float: bool,
         bits: u16,
+        buffer_ms: u64,
         resampler: Resampler,
+        scratch: Vec<[f32; 2]>,
     }
 
     impl Drop for Endpoint {
@@ -271,10 +333,15 @@ mod imp {
             } else {
                 0
             };
-        let initialized = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, mix, None);
+        // Request a 100 ms shared-mode buffer (~38 KB at 48 kHz stereo) so
+        // 16 ms polling has generous jitter headroom without overruns.
+        let initialized = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, mix, None);
         CoTaskMemFree(Some(mix.cast()));
         initialized?;
         let capture = client.GetService()?;
+        let buffer_frames = client.GetBufferSize()?;
+        let buffer_ms = ((buffer_frames as u64) * 1000 / (wf.nSamplesPerSec as u64).max(1)).max(10);
+        let scratch = Vec::with_capacity(buffer_frames as usize);
         client.Start()?;
         Ok(Endpoint {
             client,
@@ -284,7 +351,9 @@ mod imp {
             name,
             weights: channel_weights(wf.nChannels as usize, mask),
             bits: wf.wBitsPerSample,
+            buffer_ms,
             resampler: Resampler::new(wf.nSamplesPerSec),
+            scratch,
         })
     }
 
@@ -305,11 +374,16 @@ mod imp {
                     Some(&mut position),
                     Some(&mut qpc),
                 )?;
+                if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+                    log::warn!("[clipflow::audio] data discontinuity on {}", self.name);
+                    self.resampler.previous = None;
+                }
                 if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                     let silent = data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                     let channels = self.weights.len();
                     let bytes = self.bits as usize / 8;
-                    let stereo: Vec<_> = (0..frames as usize)
+                    self.scratch.clear();
+                    self.scratch.extend((0..frames as usize)
                         .map(|frame| {
                             let mut pair = [0.0; 2];
                             if !silent {
@@ -343,12 +417,11 @@ mod imp {
                                 }
                             }
                             [pair[0] * gain, pair[1] * gain]
-                        })
-                        .collect();
+                        }));
                     self.resampler.push(
                         position,
                         timestamp_frame(qpc as i64, origin),
-                        &stereo,
+                        &self.scratch,
                         &mut sink,
                     );
                 }
@@ -525,7 +598,7 @@ mod imp {
             let mut endpoints = BTreeMap::new();
             let mut encoder = None;
             let mut next_attempt = Instant::now();
-            let mut pending = BTreeMap::<i64, [f32; 2]>::new();
+            let mut pending = MixRing::new();
             let mut cursor = None;
             let origin = clock.origin_hns();
             let mut gen = generation.load(Ordering::Acquire);
@@ -567,9 +640,7 @@ mod imp {
                     let gain = if ep.loopback { game } else { mic_gain };
                     let result = ep.drain(origin, gain, |index, pair| {
                         if (min_frame..latest + SAMPLE_RATE as i64 / 10).contains(&index) {
-                            let mix = pending.entry(index).or_default();
-                            mix[0] += pair[0];
-                            mix[1] += pair[1];
+                            pending.add(index, pair);
                         }
                     });
                     if let Err(e) = result {
@@ -578,7 +649,6 @@ mod imp {
                     }
                     true
                 });
-                pending.retain(|&index, _| index >= min_frame);
                 {
                     let mut names = sources.lock();
                     if !names.iter().map(String::as_str).eq(endpoints
@@ -606,15 +676,15 @@ mod imp {
 
                 if let Some(enc) = encoder.as_ref().filter(|_| !endpoints.is_empty()) {
                     let mut start = *cursor.get_or_insert_with(|| {
-                        pending
-                            .first_key_value()
-                            .map_or(ready.max(0), |(&index, _)| index.min(ready.max(0)))
+                        (min_frame..ready.max(0))
+                            .find(|&index| pending.contains(index))
+                            .unwrap_or(ready.max(0))
                     });
                     while start + 1024 <= ready {
                         let mut pcm = [0i16; 2048];
                         for (offset, frame) in pcm.chunks_exact_mut(2).enumerate() {
                             let pair = protect_peak(
-                                pending.remove(&(start + offset as i64)).unwrap_or_default(),
+                                pending.take(start + offset as i64),
                             );
                             frame[0] = (pair[0] * 32767.0) as i16;
                             frame[1] = (pair[1] * 32767.0) as i16;
@@ -643,7 +713,13 @@ mod imp {
                         cursor = Some(start);
                     }
                 }
-                std::thread::sleep(Duration::from_millis(8));
+                let poll_ms = endpoints
+                    .values()
+                    .map(|ep| ep.buffer_ms / 3)
+                    .min()
+                    .unwrap_or(16)
+                    .clamp(4, 16);
+                std::thread::sleep(Duration::from_millis(poll_ms));
             }
             sources.lock().clear();
             *mic_source.lock() = None;

@@ -250,7 +250,7 @@ pub async fn save_instant_replay(
     state.engine.set_output_subfolder(game_folder.clone());
 
     let engine = Arc::clone(&state.engine);
-    let with_thumb = true;
+    let with_thumb = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
 
     let result: ClipWriteResult = tauri::async_runtime::spawn_blocking(move || {
         engine.flush_to_disk(max_seconds).map_err(|e| e.to_string())
@@ -258,6 +258,7 @@ pub async fn save_instant_replay(
     .await
     .map_err(|e| format!("flush task panicked: {e}"))??;
 
+    crate::toast::show_clip_saved(&result.file_name);
     let path = PathBuf::from(&result.path);
     let thumbnail = if with_thumb {
         library::extract_thumbnail(&path, (result.duration_seconds * 0.35).clamp(0.2, 6.0)).ok()
