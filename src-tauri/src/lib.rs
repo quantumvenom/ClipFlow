@@ -67,6 +67,13 @@ pub fn run() {
             let (save_key, toggle_key, autostart, cfg) = {
                 let state = handle.state::<AppState>();
                 let s = state.settings.read();
+                if let Err(e) = commands::allow_clip_output_dir(
+                    &handle,
+                    std::path::Path::new(&s.output_dir),
+                    false,
+                ) {
+                    log::warn!("[clipflow] asset scope skipped for '{}': {e}", s.output_dir);
+                }
                 (
                     s.hotkey_save.clone(),
                     s.hotkey_toggle.clone(),

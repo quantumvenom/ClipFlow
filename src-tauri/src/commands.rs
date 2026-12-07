@@ -808,6 +808,10 @@ pub fn update_settings(
             return Err(format!("'{v}' is already used by the save hotkey"));
         }
     }
+    let validated_output_dir = match patch.output_dir.as_deref() {
+        Some(v) => Some((v.to_string(), allow_clip_output_dir(&app, Path::new(v), true)?)),
+        None => None,
+    };
     if let Some(v) = patch.hotkey_save {
         crate::hotkeys::rebind(&app, &s.hotkey_save, &v)?;
         s.hotkey_save = v;
@@ -839,11 +843,10 @@ pub fn update_settings(
     if let Some(v) = patch.capture_microphone {
         s.capture_microphone = v;
     }
-    if let Some(v) = patch.output_dir {
-        std::fs::create_dir_all(&v).map_err(|e| e.to_string())?;
+    if let Some((v, canonical)) = validated_output_dir {
         // Point the running engine at the new folder so the next Alt+C flush
         // lands where the gallery is scanning — no restart required.
-        state.engine.set_output_dir(std::path::PathBuf::from(&v));
+        state.engine.set_output_dir(canonical);
         s.output_dir = v;
     }
     if let Some(v) = patch.open_trimmer_after_save {
@@ -1422,9 +1425,72 @@ pub fn simulate_device_loss(state: State<'_, AppState>) {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Resolves and validates a clips output directory, rejecting filesystem/drive
+/// roots so Tauri's asset protocol never gains recursive read access to an
+/// entire drive.
+pub fn validate_clip_output_dir(path: &Path, create_if_missing: bool) -> Result<PathBuf, String> {
+    if create_if_missing {
+        std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|e| format!("invalid clips folder '{}': {e}", path.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("'{}' is not a directory", path.display()));
+    }
+    if canonical.parent().is_none() {
+        return Err(
+            "Clips folder cannot be a drive root — choose a dedicated folder (e.g. F:\\ClipFlow)"
+                .into(),
+        );
+    }
+    #[cfg(windows)]
+    let canonical = {
+        let s = canonical.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            let b = stripped.as_bytes();
+            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+                PathBuf::from(stripped)
+            } else {
+                canonical
+            }
+        } else {
+            canonical
+        }
+    };
+    Ok(canonical)
+}
+
+/// Validates the output directory and grants Tauri's asset protocol recursive
+/// read access to it so the optional trimmer can load saved MP4s.
+pub fn allow_clip_output_dir(
+    app: &AppHandle,
+    path: &Path,
+    create_if_missing: bool,
+) -> Result<PathBuf, String> {
+    let canonical = validate_clip_output_dir(path, create_if_missing)?;
+    app.asset_protocol_scope()
+        .allow_directory(&canonical, true)
+        .map_err(|e| format!("could not authorize clips folder for playback: {e}"))?;
+    Ok(canonical)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::split_at_seconds;
+    use super::{split_at_seconds, validate_clip_output_dir};
+    use std::path::Path;
+
+    #[test]
+    fn validate_clip_output_dir_rejects_drive_root_and_accepts_subdir() {
+        #[cfg(windows)]
+        assert!(validate_clip_output_dir(Path::new(r"C:\"), false).is_err());
+        #[cfg(not(windows))]
+        assert!(validate_clip_output_dir(Path::new("/"), false).is_err());
+
+        let dir = std::env::temp_dir().join(format!("clipflow-dir-test-{}", std::process::id()));
+        let validated = validate_clip_output_dir(&dir, true).expect("subdir should validate");
+        assert!(validated.parent().is_some());
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     #[test]
     fn rejects_clips_too_short_to_split() {

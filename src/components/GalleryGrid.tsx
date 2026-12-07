@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { assetUrl, clipflow } from "../lib/bridge";
+import { memo, useCallback, useEffect, useState } from "react";
+import { clipflow } from "../lib/bridge";
 import type { ClipMetadata } from "../lib/types";
 import { formatBytes, formatDuration, formatRelativeTime } from "../lib/format";
 import { cn } from "../utils/cn";
@@ -32,7 +32,7 @@ interface Props {
   compact?: boolean;
   /** Paths currently selected (multi-select), as a Set for O(1) lookups. */
   selectedPaths?: ReadonlySet<string>;
-  /** When on, a plain card click selects instead of opening the trimmer. */
+  /** When on, a plain card click selects instead of opening the external player. */
   selectMode?: boolean;
   onOpen: (clip: ClipMetadata) => void;
   onSelect: (clip: ClipMetadata, mods: { ctrl: boolean; shift: boolean }) => void;
@@ -110,10 +110,7 @@ const ClipCard = memo(function ClipCard({
   onDelete: (c: ClipMetadata) => void;
   onToggleFavorite: (c: ClipMetadata) => void;
 }) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [hovering, setHovering] = useState(false);
   const [thumb, setThumb] = useState(clip.thumbnail);
-  const src = clip.preview_url ?? assetUrl(clip.path);
 
   // Lazy thumbnail: only request thumbnails when the ClipFlow window is
   // actually visible — never trigger MP4 video decoding in the background
@@ -152,56 +149,39 @@ const ClipCard = memo(function ClipCard({
     };
   }, [clip.path, clip.thumbnail]);
 
-  // Stable handlers: the hover closures are re-created once instead of every render.
-  const handleMouseEnter = useCallback(() => {
-    setHovering(true);
-    const v = videoRef.current;
-    if (v) {
-      v.currentTime = 0;
-      void v.play().catch(() => undefined);
-    }
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    setHovering(false);
-    videoRef.current?.pause();
-  }, []);
-
-  // Primary click: in select mode (or with a keyboard modifier) the card
-  // selects; otherwise it opens the trimmer, exactly as before.
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       const mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey };
       if (selectMode || mods.ctrl || mods.shift) {
         onSelect(clip, mods);
       } else {
-        onOpen(clip);
+        onOpenExternal(clip);
       }
     },
-    [clip, onOpen, onSelect, selectMode],
+    [clip, onOpenExternal, onSelect, selectMode],
   );
 
   return (
     <article
       className={cn(
-        "panel panel-hover group relative cursor-pointer overflow-hidden rounded-md transition-colors",
+        "panel panel-hover group relative overflow-hidden rounded-md transition-colors",
         selected && "border-edge-strong ring-2 ring-edge-strong",
       )}
-      onClick={handleClick}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
     >
-      <div className="relative aspect-video w-full overflow-hidden bg-inset">
+      <button
+        type="button"
+        aria-label={selectMode ? `Select ${clip.title}` : `Play ${clip.title} in external player`}
+        className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink"
+        onClick={handleClick}
+      />
+      <div className="pointer-events-none relative aspect-video w-full overflow-hidden bg-inset">
         {thumb ? (
           <img
             src={thumb}
             alt={clip.title}
             loading="lazy"
             decoding="async"
-            className={cn(
-              "h-full w-full object-cover transition duration-300",
-              hovering ? "scale-105 opacity-0" : "opacity-100",
-            )}
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
           />
         ) : (
           <div className="absolute inset-0 grid place-items-center bg-inset">
@@ -209,21 +189,6 @@ const ClipCard = memo(function ClipCard({
               LOADING THUMBNAIL…
             </span>
           </div>
-        )}
-
-        {src && (
-          <video
-            ref={videoRef}
-            src={src}
-            muted
-            loop
-            playsInline
-            preload="none"
-            className={cn(
-              "absolute inset-0 h-full w-full object-cover transition-opacity duration-300",
-              hovering ? "opacity-100" : "opacity-0",
-            )}
-          />
         )}
 
 
@@ -248,8 +213,10 @@ const ClipCard = memo(function ClipCard({
 
         <div
           className={cn(
-            "absolute right-2 top-2 flex gap-1.5 transition",
-            selectMode ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+            "pointer-events-auto absolute right-2 top-2 z-10 flex gap-1.5 transition",
+            selectMode
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
           )}
         >
           {(selectMode || selected) && (
@@ -273,12 +240,12 @@ const ClipCard = memo(function ClipCard({
             }}
           />
           <IconButton
-            label="▶"
-            title="Open in external player"
+            label="✂"
+            title="Trim / export clip"
             tone="slate"
             onClick={(e) => {
               e.stopPropagation();
-              onOpenExternal(clip);
+              onOpen(clip);
             }}
           />
           <IconButton

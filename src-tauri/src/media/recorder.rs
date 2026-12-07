@@ -316,8 +316,9 @@ impl RollingRingBuffer {
         }
     }
 
-    pub fn set_window(&mut self, window_seconds: u32) {
+    pub fn set_window(&mut self, window_seconds: u32, hard_byte_cap_mb: usize) {
         self.window_hns = window_seconds as i64 * HNS_PER_SECOND;
+        self.hard_byte_cap = hard_byte_cap_mb * 1024 * 1024;
         self.prune();
     }
 
@@ -524,10 +525,9 @@ impl SharedState {
 }
 
 fn ring_cap_mb(buffer_seconds: u32, bitrate_kbps: u32) -> usize {
-    // 1.6x head room over the nominal bitrate covers VBV overshoot on scene
-    // cuts. Clamped so a mis-typed config can never eat the machine's RAM.
-    let nominal = (buffer_seconds as u64 * bitrate_kbps as u64) / 8 / 1024;
-    ((nominal as f64 * 1.6) as usize).clamp(24, 1536)
+    // Allow for sustained encoder overshoot and the audio sharing the ring.
+    let budget = (buffer_seconds as u128 * bitrate_kbps as u128 * 4) / 8 / 1024;
+    budget.clamp(64, 4096) as usize
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -767,8 +767,12 @@ impl CaptureEngine {
 
     pub fn set_buffer_seconds(&self, seconds: u32) {
         let seconds = seconds.clamp(5, 600);
-        self.config.write().buffer_seconds = seconds;
-        self.shared.ring.lock().set_window(seconds);
+        let bitrate_kbps = {
+            let mut config = self.config.write();
+            config.buffer_seconds = seconds;
+            config.bitrate_kbps
+        };
+        self.shared.ring.lock().set_window(seconds, ring_cap_mb(seconds, bitrate_kbps));
     }
 
     /// Lets the running engine follow a folder change without a full restart.
@@ -2682,6 +2686,28 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
 #[cfg(test)]
 mod ring_tests {
     use super::*;
+
+    #[test]
+    fn resized_ring_retains_sixty_seconds_at_amf_burst_bitrate() {
+        let mut ring = RollingRingBuffer::new(30, ring_cap_mb(30, 15_000));
+        let old_cap = ring.hard_byte_cap;
+        ring.set_window(60, ring_cap_mb(60, 15_000));
+        assert!(ring.hard_byte_cap > old_cap);
+
+        // One packet per GOP, sized for one second of 28 Mbps video.
+        let data: Arc<[u8]> = vec![0; 3_500_000].into();
+        for second in 0..=60 {
+            ring.push(EncodedPacket {
+                track: TrackKind::Video,
+                data: data.clone(),
+                pts_hns: second * HNS_PER_SECOND,
+                duration_hns: HNS_PER_SECOND,
+                keyframe: true,
+                generation: 1,
+            });
+        }
+        assert_eq!(ring.newest_pts() - ring.video.front().unwrap().pts_hns, 60 * HNS_PER_SECOND);
+    }
 
     #[test]
     fn snapshot_only_keeps_audio_packets_inside_the_video_window() {
